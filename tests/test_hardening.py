@@ -136,6 +136,47 @@ async def test_reconnect_backoff_and_reset(hass: HomeAssistant) -> None:
     await coordinator.shutdown()
 
 
+async def test_shutdown_is_idempotent_and_tolerant(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Closing twice closes once; a broken connection never makes shutdown fail."""
+    caplog.set_level(logging.DEBUG, logger=DOMAIN_MODULE)
+    client = make_client()
+    client.shutdown = AsyncMock(side_effect=OSError("already gone"))
+    coordinator = Coordinator(hass, client, HOST, dict(STATUS_AC2889))
+
+    await coordinator.shutdown()
+    await coordinator.shutdown()
+
+    client.shutdown.assert_awaited_once()
+    assert coordinator.closed
+    assert "already gone" in caplog.text
+
+    # the watchdog firing after the close does not start a new connection
+    with patch(f"{DOMAIN_MODULE}.coordinator.CoAPClient.create", new=AsyncMock()) as create:
+        await coordinator.reconnect()
+    create.assert_not_awaited()
+    assert coordinator._reconnect_task is None
+
+
+async def test_shutdown_does_not_hang_on_silent_device(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A connection that never finishes closing cannot hold up a stop."""
+    monkeypatch.setattr(coord_module, "SHUTDOWN_TIMEOUT", 0.05)
+    client = make_client()
+
+    async def _hang() -> None:
+        await asyncio.Event().wait()
+
+    client.shutdown = _hang
+    coordinator = Coordinator(hass, client, HOST, dict(STATUS_AC2889))
+
+    async with asyncio.timeout(2):
+        await coordinator.shutdown()
+    assert coordinator.closed
+
+
 # --- coordinator: command pacing --------------------------------------------
 
 

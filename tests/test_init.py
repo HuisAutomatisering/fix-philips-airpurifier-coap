@@ -6,6 +6,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.philips_airpurifier_local.const import CONF_STATUS, DOMAIN
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 
@@ -95,3 +96,53 @@ async def test_setup_retry_when_status_fails(
 
     assert entry.state is ConfigEntryState.SETUP_RETRY
     client.shutdown.assert_awaited_once()
+
+
+async def test_stop_event_closes_connection(
+    hass: HomeAssistant, mock_integration_client: AsyncMock
+) -> None:
+    """Stopping Home Assistant closes the device connection; the entry stays loaded."""
+    client = mock_integration_client.client
+    entry = _add_entry(hass)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    client.shutdown.assert_not_awaited()
+
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+    await hass.async_block_till_done()
+
+    client.shutdown.assert_awaited_once()
+    assert entry.runtime_data.coordinator.closed
+    # Home Assistant does not unload entries on stop, and neither does the integration
+    assert entry.state is ConfigEntryState.LOADED
+
+    # a second stop event and a later unload do not close the connection again
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+    await hass.async_block_till_done()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.NOT_LOADED
+    client.shutdown.assert_awaited_once()
+
+
+async def test_unload_removes_stop_listener(
+    hass: HomeAssistant, mock_integration_client: AsyncMock
+) -> None:
+    """The stop listener is registered on setup and removed again on unload."""
+
+    def _stop_listeners() -> int:
+        return hass.bus.async_listeners().get(EVENT_HOMEASSISTANT_STOP, 0)
+
+    before = _stop_listeners()
+    entry = _add_entry(hass)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert _stop_listeners() == before + 1
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert _stop_listeners() == before
+    mock_integration_client.client.shutdown.assert_awaited_once()
