@@ -15,8 +15,8 @@ from getmac import get_mac_address
 
 from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
-from homeassistant.const import CONF_HOST, CONF_NAME
-from homeassistant.core import HomeAssistant
+from homeassistant.const import CONF_HOST, CONF_NAME, EVENT_HOMEASSISTANT_STOP
+from homeassistant.core import Event, HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.http import HomeAssistantView
@@ -192,6 +192,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: PhilipsConfigEntry) -> b
         latest_status=status,
         client=client,
     )
+
+    # Home Assistant does not unload config entries when it stops, so close the
+    # connection on the stop event too; the listener is removed again on unload
+    async def _async_close_on_stop(_event: Event) -> None:
+        await coordinator.shutdown()
+
+    entry.async_on_unload(hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, _async_close_on_stop))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 

@@ -13,7 +13,7 @@ from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 
 from .helpers import DEFAULT_MAX_AGE, clamp_max_age
-from .timer import Timer
+from .timer import CallbackRunningException, Timer
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -27,6 +27,8 @@ BACKOFF_MAX = 300
 COMMAND_TIMEOUT = 15
 # minimum pause in seconds between two commands, so the device is never flooded
 COMMAND_MIN_INTERVAL = 0.3
+# seconds closing the connection may take, so a silent device never holds up a stop
+SHUTDOWN_TIMEOUT = 10
 
 
 class Coordinator:
@@ -59,6 +61,9 @@ class Coordinator:
 
         self._command_lock = asyncio.Lock()
         self._last_command = 0.0
+
+        # set once the connection is closed; no reconnects happen after that
+        self._closed = False
 
         self._timer_disconnected = Timer(
             timeout=self._watchdog,
@@ -95,24 +100,58 @@ class Coordinator:
         if error is not None:
             _LOGGER.debug("Reconnect error details for %s", self.host, exc_info=error)
 
-    async def shutdown(self):
-        """Shutdown the API connection."""
+    @property
+    def closed(self) -> bool:
+        """Return True once the connection to the device has been closed."""
+        return self._closed
+
+    async def shutdown(self) -> None:
+        """Stop the watchdog and the observation, then close the device connection.
+
+        Safe to call more than once: when Home Assistant stops, the connection is
+        closed on the stop event, and a later unload finds nothing left to do.
+        """
+
+        if self._closed:
+            return
+        self._closed = True
 
         if self._reconnect_task is not None:
             self._reconnect_task.cancel()
+            self._reconnect_task = None
 
-        if self._timer_disconnected is not None:
+        self._timer_disconnected.setAutoRestart(False)
+        try:
             self._timer_disconnected.cancel()
+        except CallbackRunningException:
+            # the watchdog callback only schedules a reconnect, which now returns at once
+            _LOGGER.debug("Watchdog for %s was firing during shutdown", self.host)
 
         if self._task is not None:
             self._task.cancel()
             self._task = None
 
         if self.client is not None:
-            await self.client.shutdown()
+            try:
+                async with asyncio.timeout(SHUTDOWN_TIMEOUT):
+                    await self.client.shutdown()
+            except TimeoutError:
+                _LOGGER.debug(
+                    "Closing the connection to %s took longer than %ss, continuing",
+                    self.host,
+                    SHUTDOWN_TIMEOUT,
+                )
+            # the connection may already be broken; logged, not raised, so a stop or
+            # unload is never blocked by a device that has gone away
+            except Exception as ex:  # noqa: BLE001
+                _LOGGER.debug("Ignoring error while closing connection to %s: %s", self.host, ex)
+        _LOGGER.debug("Connection to %s closed", self.host)
 
     async def reconnect(self):
         """Reconnect after the watchdog expired (called by the timer)."""
+
+        if self._closed:
+            return
 
         # every expiry without data counts as a failure: back off before the next attempt
         self._failures = min(self._failures + 1, 10)
