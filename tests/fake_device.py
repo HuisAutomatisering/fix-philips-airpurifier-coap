@@ -30,7 +30,9 @@ class FakePhilipsDevice(asyncio.DatagramProtocol):
         self.max_age = max_age
         self.transport: asyncio.DatagramTransport | None = None
         self.requests: list[tuple[str, tuple[str, int]]] = []
+        self.request_types: set[Any] = set()
         self.commands: list[dict[str, Any]] = []
+        self.refuse_commands = 0  # number of commands to refuse
         self._observers: dict[tuple[str, int], bytes] = {}
         self._mids = itertools.count(1)
         self._observe_seq = itertools.count(2)
@@ -56,6 +58,7 @@ class FakePhilipsDevice(asyncio.DatagramProtocol):
             return  # resets and acknowledgements from the client
         path = "/" + "/".join(request.opt.uri_path)
         self.requests.append((path, addr))
+        self.request_types.add(request.mtype)
 
         if path == "/sys/dev/sync":
             self._send(addr, request.token, CHANGED, os.urandom(4).hex().upper().encode())
@@ -71,6 +74,9 @@ class FakePhilipsDevice(asyncio.DatagramProtocol):
                 self._encrypted_status(),
                 observe=addr in self._observers,
             )
+        elif path == "/sys/dev/control" and self.refuse_commands:
+            self.refuse_commands -= 1
+            self._send(addr, request.token, CHANGED, json.dumps({"status": "failed"}).encode())
         elif path == "/sys/dev/control":
             payload = json.loads(self._encryption.decrypt(request.payload.decode()))
             desired = {
@@ -105,8 +111,11 @@ class FakePhilipsDevice(asyncio.DatagramProtocol):
         payload: bytes,
         observe: bool = False,
     ) -> None:
-        message = Message(mtype=NON, mid=next(self._mids) % 0x10000, code=code, token=token)
-        message.payload = payload
+        message = Message(code=code, payload=payload)
+        # normally aiocoap fills these in, but this device sends its messages itself
+        message.mtype = NON
+        message.mid = next(self._mids) % 0x10000
+        message.token = token
         if observe:
             message.opt.observe = next(self._observe_seq)
             message.opt.max_age = self.max_age

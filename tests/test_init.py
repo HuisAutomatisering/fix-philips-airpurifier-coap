@@ -1,6 +1,6 @@
 """Tests for setting up and unloading the Philips AirPurifier integration."""
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -41,8 +41,10 @@ async def test_setup_and_unload(hass: HomeAssistant, mock_integration_client: As
         for state in hass.states.async_all("light")
     )
 
-    device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, DEVICE_ID)})
-    assert device is not None
+    devices = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    assert len(devices) == 1
+    device = devices[0]
+    assert (DOMAIN, DEVICE_ID) in device.identifiers
     assert device.model == "AC2889/10"
 
     assert await hass.config_entries.async_unload(entry.entry_id)
@@ -130,19 +132,18 @@ async def test_stop_event_closes_connection(
 async def test_unload_removes_stop_listener(
     hass: HomeAssistant, mock_integration_client: AsyncMock
 ) -> None:
-    """The stop listener is registered on setup and removed again on unload."""
-
-    def _stop_listeners() -> int:
-        return hass.bus.async_listeners().get(EVENT_HOMEASSISTANT_STOP, 0)
-
-    before = _stop_listeners()
+    """After an unload the integration no longer reacts to the stop event."""
     entry = _add_entry(hass)
 
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
-    assert _stop_listeners() == before + 1
+    coordinator = entry.runtime_data.coordinator
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
-    assert _stop_listeners() == before
     mock_integration_client.client.shutdown.assert_awaited_once()
+
+    with patch.object(coordinator, "shutdown", new=AsyncMock()) as shutdown:
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+        await hass.async_block_till_done()
+    shutdown.assert_not_awaited()

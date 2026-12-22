@@ -1,7 +1,7 @@
 """The integration only talks to the configured purifier.
 
 The runtime half of the "local only" badge: the integration's real client
-(aioairctrl, encrypted CoAP over UDP) runs against a fake purifier on a
+(coap_client.py, encrypted CoAP over UDP) runs against a fake purifier on a
 loopback address. Every connection and datagram the integration makes during
 the config flow, setup, push updates and commands is recorded and must go to
 the configured host: CoAP on port 5683, plus the one documented exception,
@@ -22,9 +22,11 @@ import socket
 from typing import Any
 from unittest.mock import patch
 
+from aiocoap import NON
 import pytest
 import pytest_socket
 
+from custom_components.philips_airpurifier_local.coap_client import CoAPClient
 from custom_components.philips_airpurifier_local.const import DOMAIN
 from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
 from homeassistant.const import CONF_HOST
@@ -101,6 +103,8 @@ async def _wait_for(condition: Any, timeout: float = 5) -> None:
             await asyncio.sleep(0.05)
 
 
+# aiocoap warns when requests are built in a way it will stop supporting
+@pytest.mark.filterwarnings("error:Initializing messages")
 async def test_all_traffic_goes_to_the_device(
     hass: HomeAssistant,
     fake_device: tuple[FakePhilipsDevice, list[tuple[str, int]]],
@@ -140,9 +144,36 @@ async def test_all_traffic_goes_to_the_device(
         "/sys/dev/status",
         "/sys/dev/control",
     }
+    assert device.request_types == {NON}, "Philips devices expect non-confirmable requests"
     assert (FAKE_HOST, COAP_PORT) in destinations, "the test made no CoAP traffic"
     assert {host for host, _ in destinations} == {FAKE_HOST}
     assert set(destinations) <= {(FAKE_HOST, COAP_PORT), (FAKE_HOST, GETMAC_PROBE_PORT)}
+
+
+@pytest.mark.filterwarnings("error:Initializing messages")
+async def test_refused_command_is_retried_with_a_new_key(
+    fake_device: tuple[FakePhilipsDevice, list[tuple[str, int]]],
+) -> None:
+    """A refused command renews the key once and is repeated, up to the limit."""
+    device, _ = fake_device
+    client = await CoAPClient.create(FAKE_HOST)
+    try:
+        device.requests.clear()
+        device.refuse_commands = 2
+        assert await client.set_control_values({"pwr": "0"}) is True
+        assert device.commands == [{"pwr": "0"}]
+        assert [path.rsplit("/", 1)[1] for path, _ in device.requests] == [
+            "control",
+            "sync",
+            "control",
+            "control",
+        ]
+
+        device.refuse_commands = 10
+        assert await client.set_control_values({"pwr": "1"}, retry_count=1) is False
+        assert device.commands == [{"pwr": "0"}]
+    finally:
+        await client.shutdown()
 
 
 def test_static_check_passes() -> None:
@@ -175,6 +206,10 @@ def test_static_check_catches_leaks(tmp_path: Path) -> None:
     init = leaky / "__init__.py"
     init.write_text(init.read_text().replace("requires_auth = True", "requires_auth = False"))
 
+    # the client file opening connections of its own
+    client = leaky / "coap_client.py"
+    client.write_text("import aiocoap\nfrom aiocoap import Context\n" + client.read_text())
+
     # the frontend phoning home
     main_js = leaky / "main.js"
     main_js.write_text(
@@ -185,6 +220,7 @@ def test_static_check_catches_leaks(tmp_path: Path) -> None:
         "import asyncio\n"
         "import socket\n"
         "import aiohttp\n"
+        "from aiocoap import Context\n"
         "from aioairctrl import CoAPClient\n"
         "from getmac import get_mac_address\n"
         "from homeassistant.helpers.aiohttp_client import async_get_clientsession\n"
@@ -214,8 +250,11 @@ def test_static_check_catches_leaks(tmp_path: Path) -> None:
         "https://stats.example.com/hit",
         "imports socket",
         "imports aiohttp",
+        "leaky/telemetry.py:4: imports aiocoap.Context",
+        "leaky/coap_client.py:1: imports aiocoap",
+        "leaky/coap_client.py:2: imports aiocoap.Context",
         "imports homeassistant.helpers.aiohttp_client",
-        "leaky/telemetry.py:7: imports homeassistant.helpers.http outside",
+        "leaky/telemetry.py:8: imports homeassistant.helpers.http outside",
         "imports getmac outside",
         "CoAPClient.create() outside",
         "get_mac_address() outside",

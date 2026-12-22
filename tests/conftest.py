@@ -31,7 +31,7 @@ def mock_http_frontend(hass: HomeAssistant) -> None:
 
 
 def make_client(status: dict[str, Any] | None = None) -> MagicMock:
-    """Return a mocked aioairctrl CoAPClient."""
+    """Return a mocked CoAPClient."""
     status = status if status is not None else STATUS_AC2889
     client = MagicMock()
     client.get_status = AsyncMock(return_value=(dict(status), 60))
@@ -77,7 +77,7 @@ def mock_integration_client() -> Generator[MagicMock]:
     with (
         patch(f"{DOMAIN_MODULE}.async_setup", return_value=True),
         patch(f"{DOMAIN_MODULE}.get_mac_address", return_value=MAC),
-        # __init__ and the coordinator share the same aioairctrl CoAPClient class
+        # __init__ and the coordinator share the same CoAPClient class
         patch(
             f"{DOMAIN_MODULE}.CoAPClient.create",
             new=AsyncMock(return_value=client),

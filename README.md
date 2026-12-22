@@ -165,8 +165,8 @@ change that, so the protection has to come from the network:
 The integration itself opens no listening ports. It only uses an outgoing UDP (CoAP) connection
 to the purifier, and serves its icons to the Home Assistant frontend.
 
-Debug logs of this integration redact the device id, product id and name. The `coap` and
-`aioairctrl` loggers print full device messages: only enable those temporarily.
+Debug logs of this integration redact the device id, product id and name. The `coap` logger
+prints every network message: only enable it temporarily.
 
 Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
@@ -313,7 +313,6 @@ logger:
   logs:
     custom_components.philips_airpurifier_local: debug
     coap: debug
-    aioairctrl: debug
 ```
 
 logs should now be available in `home-assistant.log`

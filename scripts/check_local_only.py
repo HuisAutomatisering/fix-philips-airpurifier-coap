@@ -6,8 +6,8 @@ fails when it finds anything that could send data elsewhere:
 
 1. Manifest: the IoT class is local, only the dependencies and Python
    requirements explicitly allowed below.
-2. Device client: aioairctrl's CoAPClient (encrypted CoAP over UDP, port 5683)
-   is only created in the files allowed below, only for the configured host,
+2. Device client: the integration's CoAPClient (encrypted CoAP over UDP, port
+   5683, built on aioairctrl) is only created in the files allowed below, only for the configured host,
    and never with another port.
 3. No other network use: no other network libraries, no listeners, sockets,
    HTTP client sessions or webhooks. The one exception: the icon files served
@@ -33,8 +33,9 @@ import sys
 # ---------------------------------------------------------------------------
 # Settings for this integration (Philips CoAP: UDP to the device, port 5683)
 # ---------------------------------------------------------------------------
-# The only network client: aioairctrl's CoAPClient.create(host). It talks
-# encrypted CoAP over UDP to coap://<host>:5683 and nowhere else.
+# The only network client: CoAPClient.create(host) from coap_client.py, built on
+# aioairctrl's client. It talks encrypted CoAP over UDP to coap://<host>:5683
+# and nowhere else.
 CLIENT_FACTORY = ("CoAPClient", "create")
 # Files that may create the client: config flow (connection test), setup and
 # the coordinator (reconnect).
@@ -43,6 +44,18 @@ CONNECTION_FILES = {"__init__.py", "config_flow.py", "coordinator.py"}
 # IPv6 address in brackets; the coordinator stores that value in self.host.
 # No other arguments are accepted, so the device port (5683) cannot change.
 CLIENT_HOST_ARGUMENTS = {"coap_host(host)", "self.host"}
+
+# The file with that client. Only there aiocoap may be imported, and only the
+# parts that describe a message: connections are opened by aioairctrl.
+CLIENT_FILES = {"coap_client.py"}
+CLIENT_COAP_IMPORTS = {
+    "aiocoap",
+    "aiocoap.Message",
+    "aiocoap.Unreliable",
+    "aiocoap.numbers.codes",
+    "aiocoap.numbers.codes.GET",
+    "aiocoap.numbers.codes.POST",
+}
 
 # Python requirements that are allowed, with the reason.
 ALLOWED_REQUIREMENTS = {
@@ -78,7 +91,7 @@ ALLOWED_ADDRESSES = {"http://www.w3.org/2000/svg"}
 # Rules
 # ---------------------------------------------------------------------------
 # Modules that talk to the network on their own, or serve. aiohttp and aiocoap
-# are forbidden too: the integration needs neither directly.
+# are forbidden too (for aiocoap see CLIENT_COAP_IMPORTS above).
 FORBIDDEN_MODULES = {
     "aiocoap",
     "aiohttp",
@@ -268,6 +281,8 @@ def check_source(path: Path, relative: str) -> list[str]:
     for node in ast.walk(tree):
         where = f"{relative}:{getattr(node, 'lineno', '?')}"
         if isinstance(node, (ast.Import, ast.ImportFrom)):
+            # "import aiocoap" would also give access to its connections
+            message_parts_only = filename in CLIENT_FILES and isinstance(node, ast.ImportFrom)
             names = (
                 [alias.name for alias in node.names]
                 if isinstance(node, ast.Import)
@@ -275,6 +290,8 @@ def check_source(path: Path, relative: str) -> list[str]:
                 + [f"{node.module}.{alias.name}" for alias in node.names if node.module]
             )
             for name in names:
+                if message_parts_only and name in CLIENT_COAP_IMPORTS:
+                    continue
                 if any(name == m or name.startswith(f"{m}.") for m in FORBIDDEN_MODULES):
                     problems.append(f"{where}: imports {name}")
                 elif filename not in HTTP_VIEW_FILES and any(

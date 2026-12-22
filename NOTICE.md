@@ -17,6 +17,11 @@ authors and contributors. A request to add an explicit license file upstream is 
 The icon loading code is MIT licensed by Thomas Lovén, see
 [`custom_components/philips_airpurifier_local/LICENSE.txt`](custom_components/philips_airpurifier_local/LICENSE.txt).
 
+The CoAP client in
+[`coap_client.py`](custom_components/philips_airpurifier_local/coap_client.py) is adapted from
+[aioairctrl](https://github.com/kongo09/aioairctrl), MIT licensed, copyright betaboon and
+kongo09. Its license text is in the same `LICENSE.txt`.
+
 ## Changes in this fork
 
 Changes made in this fork are MIT licensed, see [LICENSE](LICENSE).

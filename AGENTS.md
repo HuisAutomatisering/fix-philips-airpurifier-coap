@@ -9,7 +9,7 @@ API generations.
 - **Domain:** `philips_airpurifier_local`
 - **Platforms:** `binary_sensor`, `climate`, `fan`, `humidifier`, `light`,
   `number`, `select`, `sensor`, `switch`
-- **External dependencies:** `aioairctrl` (CoAP client), `getmac` (MAC detection)
+- **External dependencies:** `aioairctrl` (CoAP connection and encryption), `getmac` (MAC detection)
 - **HA dependencies:** `frontend`, `http`
 - **IoT class:** `local_push`
 
@@ -21,6 +21,7 @@ custom_components/philips_airpurifier_local/
 ├── config_flow.py        # Config flow with DHCP discovery + options flow
 ├── config_entry_data.py  # ConfigEntryData dataclass + PhilipsConfigEntry type
 ├── coordinator.py        # Push-based coordinator (CoAP observe + reconnect timer)
+├── coap_client.py        # CoAP client: builds the requests, on top of aioairctrl
 ├── entity.py             # PhilipsEntity base class
 ├── quality_scale.yaml    # Bronze self-assessment
 ├── custom_icons.py       # Philips pap: icons per entity (icons.json only allows mdi:)
@@ -86,7 +87,7 @@ Platform `async_setup_entry` functions:
 
 ### Data Flow
 
-1. `Coordinator` connects to device via `aioairctrl` CoAP client
+1. `Coordinator` connects to device via `CoAPClient` in `coap_client.py`
 2. Device pushes status updates → coordinator stores in `self.data`
 3. `async_set_updated_data()` notifies all entity listeners
 4. Entities read values from `self.coordinator.data`
@@ -176,7 +177,7 @@ Follow [Home Assistant testing guidelines](https://developers.home-assistant.io/
 
 - Use `pytest-homeassistant-custom-component` for test infrastructure
 - `asyncio_mode = "auto"` — no need for `@pytest.mark.asyncio`
-- Mock the `aioairctrl` CoAP client, never make real network calls
+- Mock the `CoAPClient` (`coap_client.py`), never make real network calls
 - Test each platform independently
 - Config flow tests need `enable_custom_integrations` fixture
 - Use `MockConfigEntry` for entry setup
