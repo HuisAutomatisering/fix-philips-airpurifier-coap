@@ -2,10 +2,9 @@
 
 from dataclasses import dataclass
 
-from aioairctrl import CoAPClient
-
 from homeassistant.config_entries import ConfigEntry
 
+from .coap_client import CoAPClient
 from .coordinator import Coordinator
 from .model import DeviceInformation, DeviceStatus
 

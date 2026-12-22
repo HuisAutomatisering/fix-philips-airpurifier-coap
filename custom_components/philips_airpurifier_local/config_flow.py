@@ -8,7 +8,6 @@ import logging
 import re
 from typing import Any
 
-from aioairctrl import CoAPClient
 import voluptuous as vol
 
 from homeassistant import config_entries, data_entry_flow, exceptions
@@ -18,6 +17,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv, device_registry as dr
 from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
 
+from .coap_client import CoAPClient
 from .const import CONF_DEVICE_ID, CONF_MODEL, CONF_STATUS, DOMAIN, PhilipsApi
 from .helpers import MAX_HOST_LENGTH, coap_host, extract_model, extract_name, redact_status
 from .philips import model_to_class
@@ -141,15 +141,12 @@ class PhilipsAirPurifierConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         # would otherwise open a second session next to the running integration.
         self._async_abort_entries_match({CONF_HOST: host})
         mac = dr.format_mac(discovery_info.macaddress)
-        device = dr.async_get(self.hass).async_get_device(
-            connections={(dr.CONNECTION_NETWORK_MAC, mac)}
-        )
-        if device is not None:
-            for entry_id in device.config_entries:
-                entry = self.hass.config_entries.async_get_entry(entry_id)
-                if entry is not None and entry.domain == DOMAIN:
-                    self._async_update_host(entry, host)
-                    return self.async_abort(reason="already_configured")
+        registry = dr.async_get(self.hass)
+        for entry in self._async_current_entries():
+            devices = dr.async_entries_for_config_entry(registry, entry.entry_id)
+            if any((dr.CONNECTION_NETWORK_MAC, mac) in device.connections for device in devices):
+                self._async_update_host(entry, host)
+                return self.async_abort(reason="already_configured")
 
         try:
             status = await async_fetch_status(self.hass, host)

@@ -7,11 +7,10 @@ import logging
 import time
 from typing import Any
 
-from aioairctrl import CoAPClient
-
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 
+from .coap_client import CoAPClient
 from .helpers import DEFAULT_MAX_AGE, clamp_max_age
 from .timer import CallbackRunningException, Timer
 
