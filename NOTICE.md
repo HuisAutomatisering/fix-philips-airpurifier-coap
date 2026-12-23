@@ -7,10 +7,10 @@ and [betaboon/philips-airpurifier-coap](https://github.com/betaboon/philips-airp
 
 ## Upstream licensing
 
-None of the upstream repositories contains a license file. The upstream `pyproject.toml`
+None of the upstream repositories contains a license file (checked in December 2026). The upstream `pyproject.toml`
 declares `license = "MIT"` (added by the upstream maintainer in March 2026), and this fork is
 distributed under that MIT declaration. The upstream code remains copyright of its respective
-authors and contributors. A request to add an explicit license file upstream is pending.
+authors and contributors.
 
 ## Third-party code
 

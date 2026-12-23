@@ -35,7 +35,13 @@ This fork adds:
   fuzzing)
 - privacy: device id, product id and name are redacted in the debug log and the id attributes are
   kept out of the recorder history
-- signed releases: HACS installs a zip with a SLSA build provenance attestation
+- the device connection and the encryption are part of the integration itself; the only extra
+  package is `aiocoap`
+- more patience with devices that go silent: a short pause after the first contact, and a
+  status request that is repeated when the answer gets lost
+- a clean goodbye: the connection is closed properly when Home Assistant stops or restarts
+- signed releases: every release from v0.39.10 on has an install zip with a SLSA build
+  provenance attestation, built by GitHub
 - CI for Ruff (incl. Bandit security rules), hassfest, HACS validation, tests, CodeQL,
   a local-only check and OpenSSF Scorecard, with all GitHub Actions pinned by commit
 
@@ -62,8 +68,20 @@ This integration is installed through [HACS](https://hacs.xyz) as a custom repos
 2. Download **Philips AirPurifier Local (CoAP)** in HACS.
 3. Restart Home Assistant.
 
-HACS downloads `philips_airpurifier_local.zip` from the release. You can verify that the zip was
-built by this repository's release workflow with the GitHub CLI:
+### Installing without HACS
+
+1. Download `philips_airpurifier_local.zip` from the
+   [latest release](https://github.com/HuisAutomatisering/fix-philips-airpurifier-coap/releases/latest).
+   You do not need the *Source code* files: GitHub adds those to every release, and they contain
+   the whole project.
+2. Create the folder `custom_components/philips_airpurifier_local` in your Home Assistant
+   configuration folder and unpack the zip in it.
+3. Restart Home Assistant.
+
+### Checking the zip (optional)
+
+HACS downloads the same `philips_airpurifier_local.zip`. With the GitHub CLI you can verify that it
+was built by the release workflow of this repository:
 
 ```bash
 gh attestation verify philips_airpurifier_local.zip --repo HuisAutomatisering/fix-philips-airpurifier-coap
@@ -90,7 +108,8 @@ This integration has its own domain, so you can install it next to the original
 * Click **Add Integration**
 * Search for **Philips AirPurifier Local** and select it
 * Enter the hostname or IP address of your device
-* The model type is detected automatically. You get a warning in the log if it is not supported.
+* The model is detected automatically. If it is not supported, the form tells you so; see
+  [Is your model not supported yet?](#is-your-model-not-supported-yet)
 
 Tip: give the device a fixed IP address (DHCP reservation in your router).
 
@@ -201,7 +220,7 @@ The integration icon in `brand/` is a generic drawing, not the Philips logo.
 
 ## Supported models
 
-Note: Some of these models seem to have a newer firmware that does not allow local connections anymore. If you buy the device with the intention to manage it via Home Assistant, make sure you can return it, if the integration doesn't work for you.
+Note: some of these models seem to have newer firmware that no longer allows local connections. If you buy a device to manage it with Home Assistant, make sure you can return it if the integration doesn't work for you.
 
 - AC0850/11 AWS_Philips_AIR
 - AC0850/11 AWS_Philips_AIR_Combo
@@ -268,48 +287,45 @@ Note: Some of these models seem to have a newer firmware that does not allow loc
 - HU4210
 - HU5710
 
-
 ## Is your model not supported yet?
 
-You can help to get us there.
+You can help to get it supported. The integration can already read the status of an unknown
+model and write it to the Home Assistant log. Nothing has to be installed for this.
 
-Please open an issue and provide the raw status-data for each combination of modes and speeds for your model.
+1. Open **Developer tools** → **Actions** and run this action. It switches on the debug log until
+   the next restart:
 
-To aquire those information please follow these steps:
+   ```yaml
+   action: logger.set_level
+   data:
+     custom_components.philips_airpurifier_local: debug
+   ```
 
-### Prepare the environment
+2. Set the purifier to a mode or speed, with its own buttons or with the Philips app. Close the
+   app afterwards.
+3. Add the purifier under **Settings** → **Devices & services** → **Add integration** →
+   **Philips AirPurifier Local**. You will be told that the model is not supported, but its status
+   is now in the log.
+4. Go to **Settings** → **System** → **Logs**, open the raw log and copy the line that contains
+   `got status for host`.
+5. Repeat steps 2 to 4 for every mode and speed.
 
-Create yourself a virtual environment
-
-```sh
-python -m venv env
-source ./env/bin/activate
-```
-
-Install `aioairctrl` package inside the virtual environment
-
-```sh
-python -m pip install aioairctrl
-```
-
-### Aquire raw status-data
-
-- Use the philips-app to activate a mode or speed
-- run the following command to aquire the raw data (still in the virtual environment)
-
-```sh
-aioairctrl --host $DEVICE_IP status --json
-```
-
-to exit the virtual environment, simply type
-
-```sh
-deactivate
-```
+Then [open an issue](https://github.com/HuisAutomatisering/fix-philips-airpurifier-coap/issues)
+with the model and, for each line, the mode and speed it belongs to. The device id, product id
+and name are already removed from these lines. They do contain the local IP address of the
+purifier, which you can leave out.
 
 ## Debugging
 
-To aquire debug-logs, add the following to your `configuration.yaml`:
+For a purifier that is already set up:
+
+1. Go to **Settings** → **Devices & services** → **Philips AirPurifier Local**, open the menu
+   (three dots) and select **Enable debug logging**.
+2. Wait until the problem happens again.
+3. Select **Disable debug logging** and download the log.
+
+For problems while adding a purifier, or right after a start of Home Assistant, add this to your
+`configuration.yaml` and restart:
 
 ```yaml
 logger:
@@ -318,47 +334,48 @@ logger:
     coap: debug
 ```
 
-logs should now be available in `home-assistant.log`
+The messages are then in **Settings** → **System** → **Logs**, in the raw log. Remove the lines
+again when you are done.
 
+A Home Assistant log also contains messages from your other integrations. Only share the lines
+that are about this one.
 
 ## Usage
 
 ### Entities
 
-The integration provides `fan` entities for your devices which are [documented here](https://www.home-assistant.io/integrations/fan/). In addition, if your device is a humidifier or a 2-in-1 device, the integration will also provide a `humidifier` entity which is [documented here](https://www.home-assistant.io/integrations/humidifier/). The two entities work together, i.e. the `fan` controls power and settings for the fan operation while the `humidifier` adds extra capabilities.
+The integration provides `fan` entities for your devices, which are [documented here](https://www.home-assistant.io/integrations/fan/). If your device is a humidifier or a 2-in-1 device, the integration also provides a `humidifier` entity, which is [documented here](https://www.home-assistant.io/integrations/humidifier/). The two entities work together: the `fan` controls power and settings for the fan operation, while the `humidifier` adds extra capabilities. Devices that can heat get a `climate` entity, which is [documented here](https://www.home-assistant.io/integrations/climate/).
 
-It also provides a number of `sensor` entities for the air quality and other data measured by the device, as well as some diagnostic `sensor` entities with information about the filter or water fill level for humidifiers. A `switch` entity allows you to control the child lock function, should your device have one, or a set of other capabilities depending on your model. Finally, there are some `light` entities to control the display backlight and the brightness of the air quality display and some `select` entities to set other functions like timers. Few devices also have `number` entities to set certain values.
+It also provides a number of `sensor` entities for the air quality and other data measured by the device, as well as some diagnostic `sensor` entities with information about the filter or water fill level for humidifiers. A `switch` entity allows you to control the child lock function, should your device have one, or a set of other capabilities depending on your model. Finally, there are some `light` entities to control the display backlight and the brightness of the air quality display and some `select` entities to set other functions like timers. A few devices also have `number` entities to set certain values, or `binary_sensor` entities, for example for the water tank.
 
-The goal is, to offer all existing functionality that is also available both, on the device itself but also in the official app.
+The goal is to offer everything you can do on the device itself and in the official app.
 
+### Actions
 
-### Services
-
-Unlike the original `philips_airpurifier_local` integration, this version does not provide any additional services anymore. Everything can be controlled through the entities provided.
-
+The integration does not add its own actions (formerly called services). Everything can be controlled through the entities.
 
 ### Attributes
 
-The `fan` entity has some additional attributes not captured with sensors. Specifcs depend on the model. The following list gives an overview:
+The `fan` entity has some additional attributes that are not available as sensors. Which ones you get depends on the model. The following list gives an overview:
 
-| attribute |content | example |
+| attribute | content | example |
 |---|---|---|
 | name: | Name of the device | bedroom |
 | type: | Configured model | AC2729 |
 | model_id: | Philips model ID | AC2729/10 |
-| product_id: | Philips product ID | 85bc26fae62611e8a1e3061302926720 |
-| device_id: | Philips device ID | 3c84c6c8123311ebb1ae8e3584d00715 |
+| product_id: | Philips product ID | 0123456789abcdef0123456789abcdef |
+| device_id: | Philips device ID | 0123456789abcdef0123456789abcdef |
+| device_version: | Version of the device | 0.2.1 |
 | software_version: | Installed software version on device | 0.2.1 |
-| wifi_version: | Installed WIFI version on device | AWS_Philips_AIR\@62.1 |
+| wifi_version: | Installed Wi-Fi version on device | AWS_Philips_AIR\@62.1 |
 | error_code: | Philips error code | 49408 |
-| error: | Error in clear text | no water |
-| preferred_index: | State of preferred air quality index | `PM2.5`, `IAI` |
-| runtime: | Time the device is running in readable text | 9 days, 10:44:41 |
-
+| language: | Language set on the device | EN |
+| preferred_index: | Preferred air quality index | `pm25`, `indoor_allergen_index`, `gas_level` |
+| runtime: | Time the device is running, in readable text | 9 days, 10:44:41 |
 
 ### Icons
 
-The integration also provides the original Philips icons for your use in the frontend. The icons can be accessed with the prefix `pap:` and should be visible in the icon picker. Credit for this part of the code goes to @thomasloven
+The integration also provides the original Philips icons for your use in the frontend. The icons have the prefix `pap:` (for example `pap:power_button`) and are available in the icon picker. Credit for this part of the code goes to @thomasloven.
 
 | icon                                                                                           | name                    |
 |------------------------------------------------------------------------------------------------|-------------------------|
@@ -386,7 +403,7 @@ The integration also provides the original Philips icons for your use in the fro
 | ![Preview](./custom_components/philips_airpurifier_local/pap_icons/pap/nanoprotect_filter.svg)      | nanoprotect_filter      |
 | ![Preview](./custom_components/philips_airpurifier_local/pap_icons/pap/filter_replacement.svg)      | filter_replacement      |
 | ![Preview](./custom_components/philips_airpurifier_local/pap_icons/pap/water_refill.svg)            | water_refill            |
-| ![Preview](./custom_components/philips_airpurifier_local/pap_icons/pap/prefilter_cleaning.svg)      | prefilter_clearning     |
+| ![Preview](./custom_components/philips_airpurifier_local/pap_icons/pap/prefilter_cleaning.svg)      | prefilter_cleaning      |
 | ![Preview](./custom_components/philips_airpurifier_local/pap_icons/pap/prefilter_wick_cleaning.svg) | prefilter_wick_cleaning |
 | ![Preview](./custom_components/philips_airpurifier_local/pap_icons/pap/pm25.svg)                    | pm25                    |
 | ![Preview](./custom_components/philips_airpurifier_local/pap_icons/pap/iai.svg)                     | iai                     |
@@ -405,7 +422,7 @@ The integration also provides the original Philips icons for your use in the fro
 | ![Preview](./custom_components/philips_airpurifier_local/pap_icons/pap/temp_medium.svg)             | temp_medium             |
 | ![Preview](./custom_components/philips_airpurifier_local/pap_icons/pap/temp_low.svg)                | temp_low                |
 
-Note: you might have to clear your browser cache after installation to see the icons.
+Note: you may have to clear your browser cache after installation to see the icons.
 
 ## Disclaimer
 

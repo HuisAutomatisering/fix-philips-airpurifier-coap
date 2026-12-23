@@ -39,5 +39,5 @@
   "requirements": [
     "aiocoap==0.4.18"
   ],
-  "version": "0.39.9"
+  "version": "0.39.10"
 }

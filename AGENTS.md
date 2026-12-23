@@ -28,7 +28,7 @@ custom_components/philips_airpurifier_local/
 ├── custom_icons.py       # Philips pap: icons per entity (icons.json only allows mdi:)
 ├── philips.py            # Control base classes + 50+ device-specific fan classes
 ├── model.py              # DeviceInformation, DeviceStatus, TypedDict descriptors
-├── helpers.py            # extract_name(), extract_model()
+├── helpers.py            # Name, model and MAC address, safe number parsing, log redaction
 ├── const.py              # DOMAIN, enums, API mappings, entity type dicts
 ├── timer.py              # Async timer utility
 ├── binary_sensor.py      # Water tank / humidification sensors
@@ -42,6 +42,10 @@ custom_components/philips_airpurifier_local/
 ├── switch.py             # Child lock, beep, standby sensors
 ├── manifest.json         # Integration metadata
 ├── strings.json          # English translation strings
+├── icons.json            # MDI icons per entity
+├── main.js               # Loads the pap: icons in the frontend (minified from js/main.js)
+├── LICENSE.txt           # Licenses of the third-party code
+├── brand/                # Integration icon
 ├── pap_icons/            # Custom PAP icons (not "icons": Samba hides icon? names)
 └── translations/         # Translation files
 ```
@@ -58,30 +62,31 @@ The integration supports three CoAP API variants:
 
 Each generation has its own `PhilipsApi` field mappings in `const.py`.
 
-### Class Hierarchy (philips.py)
+### Class Hierarchy
 
 ```
 PhilipsEntity (entity.py — coordinator access, availability, device_info)
-├── PhilipsGenericControlBase (set values via CoAP client)
+├── PhilipsGenericControlBase (philips.py — attributes and preset modes)
 │   ├── PhilipsGenericFanBase (speed/preset management)
 │   │   ├── PhilipsGenericFan (original API)
 │   │   ├── PhilipsNewGenericFan (new API)
 │   │   └── PhilipsNew2GenericFan (new2 API)
-│   ├── PhilipsBinarySensor
 │   ├── PhilipsHeater (climate)
-│   ├── PhilipsHumidifier
-│   ├── PhilipsLight
-│   ├── PhilipsNumber
-│   ├── PhilipsSelect
-│   ├── PhilipsSensor / PhilipsFilterSensor
-│   └── PhilipsSwitch
-└── model_to_class (FanModel → device class mapping)
+│   └── PhilipsHumidifier
+├── PhilipsBinarySensor
+├── PhilipsLight
+├── PhilipsNumber
+├── PhilipsSelect
+├── PhilipsSensor / PhilipsFilterSensor
+└── PhilipsSwitch
 ```
+
+`model_to_class` in `philips.py` maps each `FanModel` to its device class.
 
 ### Entity Creation Pattern
 
 Platform `async_setup_entry` functions:
-1. Look up the device model from `config_entry.data`
+1. Look up the device model in `entry.runtime_data.device_information`
 2. Map model → device class via `model_to_class`
 3. Inspect `AVAILABLE_*` class attributes to determine which entities to create
 4. Create entities using type descriptors from `const.py`
@@ -89,16 +94,16 @@ Platform `async_setup_entry` functions:
 ### Data Flow
 
 1. `Coordinator` connects to device via `CoAPClient` in `coap_client.py`
-2. Device pushes status updates → coordinator stores in `self.data`
-3. `async_set_updated_data()` notifies all entity listeners
-4. Entities read values from `self.coordinator.data`
+2. Device pushes status updates → coordinator stores the latest one in `self.status`
+3. The coordinator calls the callbacks that entities registered with `async_add_listener()`
+4. Entities read values from `self._device_status` (the coordinator's `status`)
 5. Control commands go through `coordinator.async_set_control_values()` (one at a time,
    paced, with a timeout)
 
 ### Custom Icons
 
 Custom PAP icons are served via HTTP at `/philips_airpurifier_local/icons/`.
-The `ICON` enum maps icon names to filenames.
+`custom_icons.py` chooses the icon per entity and state, the `ICON` enum in `const.py` lists the names.
 
 ## Key Patterns
 
@@ -154,9 +159,9 @@ pip install atheris
 PYTHONPATH=. python fuzz/fuzz_device_data.py -max_total_time=60
 ```
 
-### Coverage target
+### Coverage
 
-90%+ (to be established)
+85% (December 2026). Target: 90%+. Least covered: `humidifier.py`, `switch.py` and `climate.py`.
 
 ## Code Style
 
@@ -178,7 +183,8 @@ Follow [Home Assistant testing guidelines](https://developers.home-assistant.io/
 
 - Use `pytest-homeassistant-custom-component` for test infrastructure
 - `asyncio_mode = "auto"` — no need for `@pytest.mark.asyncio`
-- Mock the `CoAPClient` (`coap_client.py`), never make real network calls
+- Mock the `CoAPClient` (`coap_client.py`) or use the fake purifier in `tests/fake_device.py`,
+  never a real device
 - Test each platform independently
 - Config flow tests need `enable_custom_integrations` fixture
 - Use `MockConfigEntry` for entry setup
