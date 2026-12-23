@@ -69,6 +69,18 @@ def normalize_connection_mac(mac_address: str | None) -> str | None:
     return formatted_mac
 
 
+def mac_from_arp_table(table: str, addresses: set[str]) -> str | None:
+    """Return the MAC address of an IP address from the text of /proc/net/arp."""
+    for line in table.splitlines()[1:]:
+        # IP address, HW type, Flags, HW address, Mask, Device
+        columns = line.split()
+        if len(columns) >= 4 and columns[0] in addresses:
+            # an unanswered lookup is in the table as well, with only zeros
+            if mac := normalize_connection_mac(columns[3]):
+                return mac
+    return None
+
+
 def safe_int(value: Any) -> int | None:
     """Return a device value as int, or None when it is missing or unusable."""
     if isinstance(value, float) and not math.isfinite(value):

@@ -19,7 +19,7 @@ rules:
   config-flow: done
   dependency-transparency:
     status: done
-    comment: aioairctrl is open source on GitHub and published to PyPI by CI.
+    comment: aiocoap is open source on GitHub and published to PyPI.
   docs-actions:
     status: exempt
     comment: The integration does not register custom actions.

@@ -77,7 +77,7 @@ async def async_fetch_status(hass: HomeAssistant, host: str) -> dict[str, Any]:
         except TimeoutError:
             _LOGGER.debug("Timeout, host %s doesn't answer (yet)", host)
             raise
-        except Exception as ex:  # aioairctrl/aiocoap raise many different error types
+        except Exception as ex:  # aiocoap raises many different error types
             _LOGGER.debug("Failed to connect to host %s: %s", host, ex)
             raise CannotConnect(str(ex)) from ex
         finally:

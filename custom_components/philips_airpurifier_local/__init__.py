@@ -3,14 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from functools import partial
-from ipaddress import IPv6Address, ip_address
 import json
 import logging
 from os import walk
 from pathlib import Path
-
-from getmac import get_mac_address
 
 from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
@@ -35,7 +31,7 @@ from .const import (
     PAP,
 )
 from .coordinator import Coordinator
-from .helpers import coap_host, normalize_connection_mac
+from .helpers import coap_host, mac_from_arp_table
 from .model import DeviceInformation
 
 _LOGGER = logging.getLogger(__name__)
@@ -54,6 +50,9 @@ PLATFORMS = [
 ]
 
 CONFIG_SCHEMA = cv.empty_config_schema(DOMAIN)
+
+# IP and MAC addresses of the devices this computer talks to, kept by Linux
+ARP_TABLE = "/proc/net/arp"
 
 
 # icons code thanks to Thomas Loven:
@@ -111,33 +110,19 @@ async def async_setup(hass: HomeAssistant, config) -> bool:
 
 
 async def async_get_mac_address_from_host(hass: HomeAssistant, host: str) -> str | None:
-    """Get mac address from host."""
-    mac_address: str | None
+    """Return the MAC address of a connected device, or None if it is not known.
 
-    # first we try if this is an ip address
+    Linux remembers the MAC address of every IPv4 device on the local network it
+    talks to, so call this after connecting. Nothing is sent to the device.
+    """
     try:
-        ip_addr = ip_address(host)
-    except ValueError:
-        # that didn't work, so try a hostname
-        mac_address = await hass.async_add_executor_job(partial(get_mac_address, hostname=host))
-    else:
-        # it is an ip address, but it could be IPv4 or IPv6
-        if ip_addr.version == 4:
-            mac_address = await hass.async_add_executor_job(partial(get_mac_address, ip=host))
-        else:
-            ip_addr = IPv6Address(int(ip_addr))
-            mac_address = await hass.async_add_executor_job(
-                partial(get_mac_address, ip6=str(ip_addr))
-            )
-    if not mac_address:
+        # a plain IP address is returned as it is, a host name is looked up
+        addresses = {str(info[4][0]) for info in await hass.loop.getaddrinfo(host, None)}
+        table = await hass.async_add_executor_job(Path(ARP_TABLE).read_text)
+    except (OSError, UnicodeError) as ex:
+        _LOGGER.debug("Cannot look up the MAC address of host %s: %s", host, ex)
         return None
-
-    normalized_mac = normalize_connection_mac(mac_address)
-    if normalized_mac is None:
-        _LOGGER.debug("Ignoring invalid MAC address '%s' for host %s", mac_address, host)
-        return None
-
-    return normalized_mac
+    return mac_from_arp_table(table, addresses)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: PhilipsConfigEntry) -> bool:
@@ -147,7 +132,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: PhilipsConfigEntry) -> b
     model = entry.data[CONF_MODEL]
     name = entry.data[CONF_NAME]
     device_id = entry.data[CONF_DEVICE_ID]
-    mac = await async_get_mac_address_from_host(hass, host)
 
     _LOGGER.debug("async_setup_entry called for host %s", host)
 
@@ -160,6 +144,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: PhilipsConfigEntry) -> b
         _LOGGER.debug("Failed to connect to host %s: %s", host, ex)
         raise ConfigEntryNotReady(f"Cannot connect to {host}: {ex}") from ex
 
+    mac = await async_get_mac_address_from_host(hass, host)
     device_information = DeviceInformation(
         host=host, mac=mac, model=model, name=name, device_id=device_id
     )
