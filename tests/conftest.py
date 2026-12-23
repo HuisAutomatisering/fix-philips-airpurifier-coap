@@ -76,7 +76,7 @@ def mock_integration_client() -> Generator[MagicMock]:
     client = make_client()
     with (
         patch(f"{DOMAIN_MODULE}.async_setup", return_value=True),
-        patch(f"{DOMAIN_MODULE}.get_mac_address", return_value=MAC),
+        patch(f"{DOMAIN_MODULE}.async_get_mac_address_from_host", new=AsyncMock(return_value=MAC)),
         # __init__ and the coordinator share the same CoAPClient class
         patch(
             f"{DOMAIN_MODULE}.CoAPClient.create",

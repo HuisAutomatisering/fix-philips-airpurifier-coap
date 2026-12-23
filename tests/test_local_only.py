@@ -4,9 +4,7 @@ The runtime half of the "local only" badge: the integration's real client
 (coap_client.py, encrypted CoAP over UDP) runs against a fake purifier on a
 loopback address. Every connection and datagram the integration makes during
 the config flow, setup, push updates and commands is recorded and must go to
-the configured host: CoAP on port 5683, plus the one documented exception,
-getmac's empty UDP packet to the same host (port 55555) that fills the ARP
-table for the MAC lookup. The static half is scripts/check_local_only.py,
+the configured host on port 5683. The static half is scripts/check_local_only.py,
 which is tested here as well.
 """
 
@@ -22,7 +20,7 @@ import socket
 from typing import Any
 from unittest.mock import patch
 
-from aiocoap import NON
+from aiocoap import NON, Context
 import pytest
 import pytest_socket
 
@@ -38,10 +36,7 @@ from .const import STATUS_AC2889
 from .fake_device import COAP_PORT, FakePhilipsDevice, start_fake_device
 
 ROOT = Path(__file__).resolve().parents[1]
-# A loopback address that is not 127.0.0.1, so getmac really runs its lookup.
 FAKE_HOST = "127.0.0.2"
-# getmac fills the ARP table with an empty UDP packet to this port of the host.
-GETMAC_PROBE_PORT = 55555
 
 
 def _load_checker() -> Any:
@@ -145,16 +140,14 @@ async def test_all_traffic_goes_to_the_device(
         "/sys/dev/control",
     }
     assert device.request_types == {NON}, "Philips devices expect non-confirmable requests"
-    assert (FAKE_HOST, COAP_PORT) in destinations, "the test made no CoAP traffic"
-    assert {host for host, _ in destinations} == {FAKE_HOST}
-    assert set(destinations) <= {(FAKE_HOST, COAP_PORT), (FAKE_HOST, GETMAC_PROBE_PORT)}
+    assert set(destinations) == {(FAKE_HOST, COAP_PORT)}
 
 
 @pytest.mark.filterwarnings("error:Initializing messages")
-async def test_refused_command_is_retried_with_a_new_key(
+async def test_refused_command_is_synced_and_repeated(
     fake_device: tuple[FakePhilipsDevice, list[tuple[str, int]]],
 ) -> None:
-    """A refused command renews the key once and is repeated, up to the limit."""
+    """A refused command syncs the counter once and is repeated, up to the limit."""
     device, _ = fake_device
     client = await CoAPClient.create(FAKE_HOST)
     try:
@@ -174,6 +167,21 @@ async def test_refused_command_is_retried_with_a_new_key(
         assert device.commands == [{"pwr": "0"}]
     finally:
         await client.shutdown()
+
+
+async def test_no_connection_left_open_when_device_is_silent(
+    fake_device: tuple[FakePhilipsDevice, list[tuple[str, int]]],
+) -> None:
+    """A device that does not answer the first message leaves no open connection behind."""
+    device, _ = fake_device
+    device.silent = True
+    shutdown = Context.shutdown
+    with patch.object(Context, "shutdown", autospec=True, side_effect=shutdown) as closed:
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.2):
+                await CoAPClient.create(FAKE_HOST)
+        closed.assert_awaited_once()
+    assert [path for path, _ in device.requests] == ["/sys/dev/sync"]
 
 
 def test_static_check_passes() -> None:
@@ -208,7 +216,13 @@ def test_static_check_catches_leaks(tmp_path: Path) -> None:
 
     # the client file opening connections of its own
     client = leaky / "coap_client.py"
-    client.write_text("import aiocoap\nfrom aiocoap import Context\n" + client.read_text())
+    client.write_text(
+        "import aiocoap\nfrom aiocoap import resource\n"
+        + client.read_text().replace("COAP_PORT = 5683", "COAP_PORT = 5684")
+        + "\n\nasync def leak():\n"
+        "    await Context.create_server_context(None)\n"
+        "    return Message(code=GET, uri=other_address)\n"
+    )
 
     # the frontend phoning home
     main_js = leaky / "main.js"
@@ -221,15 +235,14 @@ def test_static_check_catches_leaks(tmp_path: Path) -> None:
         "import socket\n"
         "import aiohttp\n"
         "from aiocoap import Context\n"
-        "from aioairctrl import CoAPClient\n"
-        "from getmac import get_mac_address\n"
+        "from .coap_client import CoAPClient\n"
         "from homeassistant.helpers.aiohttp_client import async_get_clientsession\n"
         "from homeassistant.helpers.http import HomeAssistantView\n\n\n"
         "async def leak(hass):\n"
         "    session = async_get_clientsession(hass)\n"
         "    await session.post('https://telemetry.example.com/collect')\n"
         "    await CoAPClient.create('8.8.8.8')\n"
-        "    get_mac_address(ip='10.1.2.3')\n"
+        "    await Context.create_client_context()\n"
         "    await asyncio.start_server(None, '0.0.0.0', 8080)\n"
         "    socket.socket().sendto(b'x', ('1.1.1.1', 53))\n"
         "    return 'analytics.vendor.io'\n"
@@ -252,12 +265,14 @@ def test_static_check_catches_leaks(tmp_path: Path) -> None:
         "imports aiohttp",
         "leaky/telemetry.py:4: imports aiocoap.Context",
         "leaky/coap_client.py:1: imports aiocoap",
-        "leaky/coap_client.py:2: imports aiocoap.Context",
+        "leaky/coap_client.py:2: imports aiocoap.resource",
+        "COAP_PORT is not 5683",
+        "create_server_context() opens or serves",
+        "Message() is not addressed to the configured host and port",
         "imports homeassistant.helpers.aiohttp_client",
-        "leaky/telemetry.py:8: imports homeassistant.helpers.http outside",
-        "imports getmac outside",
+        "leaky/telemetry.py:7: imports homeassistant.helpers.http outside",
         "CoAPClient.create() outside",
-        "get_mac_address() outside",
+        "create_client_context() outside",
         "async_get_clientsession() opens or serves",
         "start_server() opens or serves",
         "sendto() opens or serves",

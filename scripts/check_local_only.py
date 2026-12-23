@@ -7,8 +7,9 @@ fails when it finds anything that could send data elsewhere:
 1. Manifest: the IoT class is local, only the dependencies and Python
    requirements explicitly allowed below.
 2. Device client: the integration's CoAPClient (encrypted CoAP over UDP, port
-   5683, built on aioairctrl) is only created in the files allowed below, only for the configured host,
-   and never with another port.
+   5683) is only created in the files allowed below, only for the configured
+   host, and never with another port. Only the client's own file may use
+   aiocoap, as a client, and only for messages to that host and port.
 3. No other network use: no other network libraries, no listeners, sockets,
    HTTP client sessions or webhooks. The one exception: the icon files served
    to Home Assistant's own frontend (see HTTP_VIEW_FILES).
@@ -33,9 +34,8 @@ import sys
 # ---------------------------------------------------------------------------
 # Settings for this integration (Philips CoAP: UDP to the device, port 5683)
 # ---------------------------------------------------------------------------
-# The only network client: CoAPClient.create(host) from coap_client.py, built on
-# aioairctrl's client. It talks encrypted CoAP over UDP to coap://<host>:5683
-# and nowhere else.
+# The only network client: CoAPClient.create(host) from coap_client.py. It talks
+# encrypted CoAP over UDP to coap://<host>:5683 and nowhere else.
 CLIENT_FACTORY = ("CoAPClient", "create")
 # Files that may create the client: config flow (connection test), setup and
 # the coordinator (reconnect).
@@ -45,34 +45,28 @@ CONNECTION_FILES = {"__init__.py", "config_flow.py", "coordinator.py"}
 # No other arguments are accepted, so the device port (5683) cannot change.
 CLIENT_HOST_ARGUMENTS = {"coap_host(host)", "self.host"}
 
-# The file with that client. Only there aiocoap may be imported, and only the
-# parts that describe a message: connections are opened by aioairctrl.
+# The file with that client. Only there aiocoap may be used, and only these parts.
 CLIENT_FILES = {"coap_client.py"}
 CLIENT_COAP_IMPORTS = {
     "aiocoap",
+    "aiocoap.Context",
     "aiocoap.Message",
     "aiocoap.Unreliable",
     "aiocoap.numbers.codes",
     "aiocoap.numbers.codes.GET",
     "aiocoap.numbers.codes.POST",
 }
+# The only way to open a connection (a client: it never listens as a server).
+CLIENT_CONNECT_CALL = "create_client_context"
+# The only address a message may have: the configured host and the fixed port.
+CLIENT_MESSAGE_URI = 'f"coap://{self.host}:{COAP_PORT}{path}"'
+CLIENT_PORT = ("COAP_PORT", 5683)
 
 # Python requirements that are allowed, with the reason.
 ALLOWED_REQUIREMENTS = {
-    # The device's own protocol library: encrypted CoAP over UDP to the
-    # configured host on port 5683 (it uses aiocoap as client only).
-    "aioairctrl": "device protocol library",
-    # Looks up the device's MAC address for the device registry. It reads the
-    # local ARP/neighbour table; to fill that table it may send an ARP request
-    # or an empty UDP packet to the device's own IP address (port 55555).
-    # Nothing is sent anywhere else.
-    "getmac": "MAC address of the configured device",
+    # General library for the CoAP protocol, used as client only.
+    "aiocoap": "CoAP protocol",
 }
-# The MAC lookup is only allowed here, and only with the configured host
-# (keyword ip, ip6 or hostname, never a literal value).
-MAC_LOOKUP_FILES = {"__init__.py"}
-MAC_LOOKUP_FUNCTION = "get_mac_address"
-MAC_LOOKUP_KEYWORDS = {"ip", "ip6", "hostname"}
 
 # Manifest dependencies that are allowed: the integration serves its icon
 # files to Home Assistant's own frontend (no new port, nothing outgoing).
@@ -91,7 +85,7 @@ ALLOWED_ADDRESSES = {"http://www.w3.org/2000/svg"}
 # Rules
 # ---------------------------------------------------------------------------
 # Modules that talk to the network on their own, or serve. aiohttp and aiocoap
-# are forbidden too (for aiocoap see CLIENT_COAP_IMPORTS above).
+# are forbidden too (aiocoap: except in CLIENT_FILES).
 FORBIDDEN_MODULES = {
     "aiocoap",
     "aiohttp",
@@ -122,9 +116,11 @@ FORBIDDEN_MODULES = {
 # Calls that listen for, or open, connections. The integration makes none of
 # these itself: all device traffic goes through the client above.
 NETWORK_CALLS = {
+    "bind",
     "create_connection",
     "create_datagram_endpoint",
     "create_server",
+    "create_server_context",
     "create_unix_server",
     "open_connection",
     "open_unix_connection",
@@ -227,31 +223,23 @@ def _check_client_call(node: ast.Call, filename: str, where: str) -> list[str]:
     return []
 
 
-def _check_mac_lookup(node: ast.Call, filename: str, where: str) -> list[str]:
-    """get_mac_address (directly or through partial): allowed file, configured host only."""
-    if filename not in MAC_LOOKUP_FILES:
-        return [f"{where}: {MAC_LOOKUP_FUNCTION}() outside {sorted(MAC_LOOKUP_FILES)}"]
-    problems = []
-    for keyword in node.keywords:
-        if keyword.arg not in MAC_LOOKUP_KEYWORDS or isinstance(keyword.value, ast.Constant):
-            problems.append(f"{where}: {MAC_LOOKUP_FUNCTION}({keyword.arg}=...) is not allowed")
-    if not node.keywords:
-        problems.append(f"{where}: {MAC_LOOKUP_FUNCTION}() without the configured host")
-    return problems
+def _check_message(node: ast.Call, where: str) -> list[str]:
+    """Message(...) in the client file: only to the configured host and fixed port."""
+    uris = [ast.unparse(keyword.value) for keyword in node.keywords if keyword.arg == "uri"]
+    allowed = ast.unparse(ast.parse(CLIENT_MESSAGE_URI, mode="eval").body)
+    if uris != [allowed]:
+        return [f"{where}: Message() is not addressed to the configured host and port"]
+    return []
 
 
-def _is_mac_lookup(node: ast.Call) -> bool:
-    func = node.func
-    if isinstance(func, ast.Name) and func.id == MAC_LOOKUP_FUNCTION:
-        return True
-    # partial(get_mac_address, ip=host), run in the executor
-    return (
-        isinstance(func, ast.Name)
-        and func.id == "partial"
-        and bool(node.args)
-        and isinstance(node.args[0], ast.Name)
-        and node.args[0].id == MAC_LOOKUP_FUNCTION
-    )
+def _check_port(node: ast.Assign, where: str) -> list[str]:
+    """The port constant in the client file has the fixed value."""
+    name, port = CLIENT_PORT
+    if any(isinstance(target, ast.Name) and target.id == name for target in node.targets) and not (
+        isinstance(node.value, ast.Constant) and node.value.value == port
+    ):
+        return [f"{where}: {name} is not {port}"]
+    return []
 
 
 def _check_view(node: ast.ClassDef, filename: str, where: str) -> list[str]:
@@ -298,16 +286,18 @@ def check_source(path: Path, relative: str) -> list[str]:
                     name == m or name.startswith(f"{m}.") for m in HTTP_MODULES
                 ):
                     problems.append(f"{where}: imports {name} outside {sorted(HTTP_VIEW_FILES)}")
-                elif name.split(".")[0] == "getmac" and filename not in MAC_LOOKUP_FILES:
-                    problems.append(f"{where}: imports {name} outside {sorted(MAC_LOOKUP_FILES)}")
+        elif isinstance(node, ast.Assign) and filename in CLIENT_FILES:
+            problems += _check_port(node, where)
         elif isinstance(node, ast.ClassDef):
             problems += _check_view(node, filename, where)
         elif isinstance(node, ast.Call):
             name, owner = _call_name(node)
             if (owner, name) == CLIENT_FACTORY:
                 problems += _check_client_call(node, filename, where)
-            elif _is_mac_lookup(node):
-                problems += _check_mac_lookup(node, filename, where)
+            elif name == "Message" and filename in CLIENT_FILES:
+                problems += _check_message(node, where)
+            elif name == CLIENT_CONNECT_CALL and filename not in CLIENT_FILES:
+                problems.append(f"{where}: {name}() outside {sorted(CLIENT_FILES)}")
             elif name in HTTP_REGISTER_CALLS and filename not in HTTP_VIEW_FILES:
                 problems.append(f"{where}: {name}() outside {sorted(HTTP_VIEW_FILES)}")
             elif name in NETWORK_CALLS:

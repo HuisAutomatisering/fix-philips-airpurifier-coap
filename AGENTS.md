@@ -9,7 +9,7 @@ API generations.
 - **Domain:** `philips_airpurifier_local`
 - **Platforms:** `binary_sensor`, `climate`, `fan`, `humidifier`, `light`,
   `number`, `select`, `sensor`, `switch`
-- **External dependencies:** `aioairctrl` (CoAP connection and encryption), `getmac` (MAC detection)
+- **External dependencies:** `aiocoap` (the CoAP protocol)
 - **HA dependencies:** `frontend`, `http`
 - **IoT class:** `local_push`
 
@@ -21,7 +21,8 @@ custom_components/philips_airpurifier_local/
 ├── config_flow.py        # Config flow with DHCP discovery + options flow
 ├── config_entry_data.py  # ConfigEntryData dataclass + PhilipsConfigEntry type
 ├── coordinator.py        # Push-based coordinator (CoAP observe + reconnect timer)
-├── coap_client.py        # CoAP client: builds the requests, on top of aioairctrl
+├── coap_client.py        # CoAP client for Philips devices, on top of aiocoap
+├── encryption.py         # Encryption of the Philips protocol
 ├── entity.py             # PhilipsEntity base class
 ├── quality_scale.yaml    # Bronze self-assessment
 ├── custom_icons.py       # Philips pap: icons per entity (icons.json only allows mdi:)

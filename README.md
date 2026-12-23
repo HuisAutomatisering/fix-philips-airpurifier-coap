@@ -125,13 +125,14 @@ Note: `configuration.yaml` is not supported.
 
 The integration only talks to your purifier, never to the internet or any other service.
 All device traffic is encrypted CoAP over UDP to the configured address, port 5683.
-Two small, documented exceptions, both local:
+One small, documented exception, also local: the Philips icons are served by Home Assistant's own
+web server to its own frontend (no new port, nothing outgoing); the icon list requires a login.
 
-- To find the purifier's MAC address (for the device registry), the `getmac` library reads the
-  local ARP table. To fill that table it may send one empty UDP packet to the purifier's own IP
-  address on port 55555 during setup. Blocking that port in a firewall is harmless.
-- The Philips icons are served by Home Assistant's own web server to its own frontend (no new
-  port, nothing outgoing); the icon list requires a login.
+The purifier's MAC address (for the device registry) is read from the network table of the
+computer Home Assistant runs on. Nothing is sent for that.
+
+The only extra package is [`aiocoap`](https://github.com/chrysn/aiocoap), a general, open source
+library for the CoAP protocol.
 
 Two automated checks back the **Local only** badge:
 
@@ -141,7 +142,7 @@ Two automated checks back the **Local only** badge:
   hard-coded internet addresses.
 - The tests run the real client against a fake purifier and record every connection and packet
   during the config flow, setup, push updates and commands. All of them must go to the
-  configured address: port 5683, plus the getmac packet above.
+  configured address, port 5683.
 
 The **IoT class** badge shows the class declared in the manifest (`local_push`: the purifier
 pushes changes over the local network).

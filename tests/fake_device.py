@@ -1,7 +1,6 @@
 """A fake Philips purifier for tests.
 
-It speaks the real protocol (encrypted CoAP over UDP, as implemented by
-aioairctrl) on 127.0.0.1, so the integration's real client can be used
+It speaks the real protocol (encrypted CoAP over UDP) on a loopback address, so the integration's real client can be used
 against it: sync, status with observation (push), and control commands.
 """
 
@@ -13,9 +12,10 @@ import json
 import os
 from typing import Any
 
-from aioairctrl.coap.encryption import EncryptionContext
 from aiocoap import NON, Message
 from aiocoap.numbers.codes import CHANGED, CONTENT, NOT_FOUND
+
+from custom_components.philips_airpurifier_local.encryption import decrypt, encrypt, next_counter
 
 COAP_PORT = 5683
 _PROTOCOL_FIELDS = {"CommandType", "DeviceId", "EnduserId"}
@@ -33,11 +33,11 @@ class FakePhilipsDevice(asyncio.DatagramProtocol):
         self.request_types: set[Any] = set()
         self.commands: list[dict[str, Any]] = []
         self.refuse_commands = 0  # number of commands to refuse
+        self.silent = False  # receive everything, answer nothing
         self._observers: dict[tuple[str, int], bytes] = {}
         self._mids = itertools.count(1)
         self._observe_seq = itertools.count(2)
-        self._encryption = EncryptionContext()
-        self._encryption.set_client_key("00000000")
+        self._counter = "00000000"
 
     # --- asyncio protocol ---------------------------------------------------
 
@@ -59,6 +59,8 @@ class FakePhilipsDevice(asyncio.DatagramProtocol):
         path = "/" + "/".join(request.opt.uri_path)
         self.requests.append((path, addr))
         self.request_types.add(request.mtype)
+        if self.silent:
+            return
 
         if path == "/sys/dev/sync":
             self._send(addr, request.token, CHANGED, os.urandom(4).hex().upper().encode())
@@ -78,7 +80,7 @@ class FakePhilipsDevice(asyncio.DatagramProtocol):
             self.refuse_commands -= 1
             self._send(addr, request.token, CHANGED, json.dumps({"status": "failed"}).encode())
         elif path == "/sys/dev/control":
-            payload = json.loads(self._encryption.decrypt(request.payload.decode()))
+            payload = json.loads(decrypt(request.payload.decode()))
             desired = {
                 key: value
                 for key, value in payload["state"]["desired"].items()
@@ -101,7 +103,8 @@ class FakePhilipsDevice(asyncio.DatagramProtocol):
 
     def _encrypted_status(self) -> bytes:
         payload = json.dumps({"state": {"reported": self.status}})
-        return self._encryption.encrypt(payload).encode()
+        self._counter = next_counter(self._counter)
+        return encrypt(self._counter, payload).encode()
 
     def _send(
         self,
