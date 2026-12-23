@@ -94,9 +94,11 @@ This integration has its own domain, so you can install it next to the original
 
 Tip: give the device a fixed IP address (DHCP reservation in your router).
 
-If setup reports that the device does not answer: Philips devices can need up to 3 minutes after
-a Home Assistant restart or after removing the integration before they accept a new connection.
-Wait a few minutes and try again.
+If setup reports that the device does not answer: unplug the device for a minute, plug it in
+again, wait until it is back on your Wi-Fi and try once more. Some Philips devices stay silent
+after a failed attempt until they have been unplugged. Close the Philips app while you do this.
+Setup takes a few seconds, because the integration gives the device a short pause after the first
+contact.
 
 The log stays quiet in normal use: setup problems are shown in the form, discovery of a device
 that is already configured does not connect to it, and a lost connection is logged once as a

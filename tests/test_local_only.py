@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncGenerator
+from contextlib import aclosing
 import importlib.util
 import json
 from pathlib import Path
@@ -24,6 +25,7 @@ from aiocoap import NON, Context
 import pytest
 import pytest_socket
 
+import custom_components.philips_airpurifier_local.coap_client as client_module
 from custom_components.philips_airpurifier_local.coap_client import CoAPClient
 from custom_components.philips_airpurifier_local.const import DOMAIN
 from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
@@ -87,6 +89,8 @@ async def fake_device(
 
     monkeypatch.setattr(socket.socket, "connect", connect)
     monkeypatch.setattr(socket.socket, "sendto", sendto)
+    # the fake device needs no pause; the tests about the pause set their own times
+    monkeypatch.setattr(client_module, "STATUS_PAUSE", 0)
     yield device, destinations
     transport.close()
 
@@ -182,6 +186,73 @@ async def test_no_connection_left_open_when_device_is_silent(
                 await CoAPClient.create(FAKE_HOST)
         closed.assert_awaited_once()
     assert [path for path, _ in device.requests] == ["/sys/dev/sync"]
+
+
+async def test_status_is_requested_after_a_pause(
+    fake_device: tuple[FakePhilipsDevice, list[tuple[str, int]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Some devices stop answering when the status is requested right after the sync."""
+    device, _ = fake_device
+    device.status_ignored_after_sync = 0.2
+
+    # without a pause such a device is lost, also for the repeated requests
+    monkeypatch.setattr(client_module, "STATUS_REPEAT", 0.1)
+    monkeypatch.setattr(client_module, "STATUS_TIMEOUT", 0.6)
+    client = await CoAPClient.create(FAKE_HOST)
+    with pytest.raises(TimeoutError):
+        await client.get_status()
+    await client.shutdown()
+
+    # with a pause it answers, both for a single status and for the updates
+    device.silent = False
+    monkeypatch.setattr(client_module, "STATUS_PAUSE", 0.3)
+    client = await CoAPClient.create(FAKE_HOST)
+    try:
+        status, max_age = await client.get_status()
+        assert (status["DeviceId"], max_age) == (STATUS_AC2889["DeviceId"], 60)
+        async with aclosing(client.observe_status()) as updates:
+            assert (await anext(updates))["DeviceId"] == STATUS_AC2889["DeviceId"]
+            device.push(pm25=7)
+            assert (await anext(updates))["pm25"] == 7
+    finally:
+        await client.shutdown()
+
+
+async def test_lost_status_request_is_repeated(
+    fake_device: tuple[FakePhilipsDevice, list[tuple[str, int]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A lost request is repeated on the same connection; late answers are welcome too."""
+    device, _ = fake_device
+    monkeypatch.setattr(client_module, "STATUS_REPEAT", 0.1)
+
+    def status_requests() -> list[tuple[str, int]]:
+        return [address for path, address in device.requests if path == "/sys/dev/status"]
+
+    client = await CoAPClient.create(FAKE_HOST)
+    try:
+        # the second request is answered
+        device.status_requests_to_drop = 1
+        await client.get_status()
+        assert len(status_requests()) == 2
+        assert len(set(status_requests())) == 1
+
+        # no request is answered, then the first one is, late; never more than the limit
+        device.requests.clear()
+        device.dropped.clear()
+        device.status_requests_to_drop = 99
+        async with aclosing(client.observe_status()) as updates:
+            answer = asyncio.ensure_future(anext(updates))
+            await asyncio.sleep(0.6)
+            assert len(status_requests()) == client_module.STATUS_ATTEMPTS
+            assert not answer.done()
+            del device.dropped[1:]
+            device.answer_late()
+            assert (await answer)["DeviceId"] == STATUS_AC2889["DeviceId"]
+        assert device.resets == 0
+    finally:
+        await client.shutdown()
 
 
 def test_static_check_passes() -> None:

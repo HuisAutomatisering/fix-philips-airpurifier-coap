@@ -24,7 +24,7 @@ from .philips import model_to_class
 
 _LOGGER = logging.getLogger(__name__)
 
-# seconds to wait for the CoAP handshake and for the first status message
+# seconds to wait for the CoAP handshake; the client limits the time for the status
 CONNECT_TIMEOUT = 30
 # hass.data key for the per-host connection locks of the config flows
 CONNECT_LOCKS = f"{DOMAIN}_connect_locks"
@@ -70,9 +70,8 @@ async def async_fetch_status(hass: HomeAssistant, host: str) -> dict[str, Any]:
                 client = await CoAPClient.create(coap_host(host))
                 _LOGGER.debug("got a valid client for host %s", host)
 
-            async with asyncio.timeout(CONNECT_TIMEOUT):
-                status, _ = await client.get_status()
-                _LOGGER.debug("got status for host %s: %s", host, redact_status(status))
+            status, _ = await client.get_status()
+            _LOGGER.debug("got status for host %s: %s", host, redact_status(status))
 
         except TimeoutError:
             _LOGGER.debug("Timeout, host %s doesn't answer (yet)", host)
