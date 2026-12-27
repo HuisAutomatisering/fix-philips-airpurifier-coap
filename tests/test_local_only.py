@@ -135,6 +135,11 @@ async def test_all_traffic_goes_to_the_device(
         assert device.commands == [{"pwr": "0"}]
         await _wait_for(lambda: (coordinator.status or {}).get("pwr") == "0")
 
+        # the check after a time without news
+        await coordinator.check_connection()
+        await coordinator._check_task
+        assert coordinator.available
+
         assert await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()
 
@@ -142,6 +147,7 @@ async def test_all_traffic_goes_to_the_device(
         "/sys/dev/sync",
         "/sys/dev/status",
         "/sys/dev/control",
+        "/sys/dev/info",
     }
     assert device.request_types == {NON}, "Philips devices expect non-confirmable requests"
     assert set(destinations) == {(FAKE_HOST, COAP_PORT)}
@@ -226,6 +232,8 @@ async def test_lost_status_request_is_repeated(
     """A lost request is repeated on the same connection; late answers are welcome too."""
     device, _ = fake_device
     monkeypatch.setattr(client_module, "STATUS_REPEAT", 0.1)
+    monkeypatch.setattr(client_module, "OBSERVE_REPEAT", 0.1)
+    monkeypatch.setattr(client_module, "OBSERVE_REPEAT_MAX", 0.2)
 
     def status_requests() -> list[tuple[str, int]]:
         return [address for path, address in device.requests if path == "/sys/dev/status"]
@@ -238,19 +246,74 @@ async def test_lost_status_request_is_repeated(
         assert len(status_requests()) == 2
         assert len(set(status_requests())) == 1
 
-        # no request is answered, then the first one is, late; never more than the limit
+        # no request is answered, then one of the last three is, late; the pauses grow
         device.requests.clear()
         device.dropped.clear()
         device.status_requests_to_drop = 99
         async with aclosing(client.observe_status()) as updates:
             answer = asyncio.ensure_future(anext(updates))
-            await asyncio.sleep(0.6)
-            assert len(status_requests()) == client_module.STATUS_ATTEMPTS
+            await asyncio.sleep(0.8)
+            assert 4 <= len(status_requests()) <= 5  # after 0, 0.1, 0.3, 0.5 and 0.7 seconds
             assert not answer.done()
-            del device.dropped[1:]
+            device.dropped = device.dropped[-2:-1]
             device.answer_late()
             assert (await answer)["DeviceId"] == STATUS_AC2889["DeviceId"]
         assert device.resets == 0
+    finally:
+        await client.shutdown()
+
+
+async def test_subscription_is_renewed(
+    fake_device: tuple[FakePhilipsDevice, list[tuple[str, int]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After a while without news the status is requested again, on the same connection."""
+    device, _ = fake_device
+    device.max_age = 0
+    monkeypatch.setattr(client_module, "clamp_max_age", lambda _: 0)
+    monkeypatch.setattr(client_module, "RENEW_MARGIN", 0.1)
+
+    client = await CoAPClient.create(FAKE_HOST)
+    try:
+        async with aclosing(client.observe_status()) as updates:
+            await anext(updates)
+            device.forget_observers()  # as some devices do after a few minutes
+            device.only_changes = True  # and the new request is not answered right away
+            update = asyncio.ensure_future(anext(updates))
+            await asyncio.sleep(0.25)
+            assert not update.done()
+            device.push(pm25=9)
+            assert (await update)["pm25"] == 9
+            # a damaged status is skipped, it does not end the updates
+            device.damaged = 1
+            device.push(pm25=10)
+            device.push(pm25=11)
+            assert (await anext(updates))["pm25"] == 11
+        assert [path for path, _ in device.requests].count("/sys/dev/sync") == 1
+        assert len({address for _, address in device.requests}) == 1
+    finally:
+        await client.shutdown()
+
+
+async def test_info_shows_that_a_device_is_there(
+    fake_device: tuple[FakePhilipsDevice, list[tuple[str, int]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Any answer is good; only a device that says nothing is away."""
+    device, _ = fake_device
+    monkeypatch.setattr(client_module, "INFO_WAITS", (0.1, 0.1))
+    client = await CoAPClient.create(FAKE_HOST)
+    try:
+        assert (await client.get_info())["device_id"] == STATUS_AC2889["DeviceId"]
+        device.info = None  # "not found"
+        assert await client.get_info() == {}
+        device.info = ["something", "else"]  # type: ignore[assignment]
+        assert await client.get_info() == {}
+        device.silent = True
+        device.requests.clear()
+        with pytest.raises(TimeoutError):
+            await client.get_info()
+        assert len(device.requests) == 2
     finally:
         await client.shutdown()
 

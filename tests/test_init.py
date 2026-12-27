@@ -2,32 +2,30 @@
 
 from unittest.mock import AsyncMock, patch
 
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+import pytest
+from pytest_homeassistant.common import MockConfigEntry
 
-from custom_components.philips_airpurifier_local.const import CONF_STATUS, DOMAIN
+from custom_components.philips_airpurifier_local.const import CONF_MODEL, CONF_STATUS, DOMAIN
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+from homeassistant.const import CONF_HOST, EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 
-from .const import DEVICE_ID, ENTRY_DATA, STATUS_AC2889
+from .conftest import make_entry
+from .const import DEVICE_ID, ENTRY_DATA, NEW_HOST, STATUS_AC2889
 
 
-def _add_entry(hass: HomeAssistant, data: dict | None = None) -> MockConfigEntry:
-    """Add a config entry for the test device."""
-    entry = MockConfigEntry(
-        domain=DOMAIN,
-        unique_id=DEVICE_ID,
-        title="AC2889 Bedroom",
-        data=data if data is not None else ENTRY_DATA,
-    )
+def _old_entry(hass: HomeAssistant) -> MockConfigEntry:
+    """Add an entry from the time that the status was not stored yet."""
+    data = {key: value for key, value in ENTRY_DATA.items() if key != CONF_STATUS}
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=DEVICE_ID, title="AC2889 Bedroom", data=data)
     entry.add_to_hass(hass)
     return entry
 
 
 async def test_setup_and_unload(hass: HomeAssistant, mock_integration_client: AsyncMock) -> None:
     """Test the integration sets up its entities and unloads cleanly."""
-    entry = _add_entry(hass)
+    entry = make_entry(hass)
 
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
@@ -57,22 +55,66 @@ async def test_setup_and_unload(hass: HomeAssistant, mock_integration_client: As
 async def test_setup_retry_when_unreachable(
     hass: HomeAssistant, mock_integration_client: AsyncMock
 ) -> None:
-    """Test setup is retried when the device cannot be reached."""
+    """An old entry is retried when the device cannot be reached: its entities are unknown."""
     mock_integration_client.side_effect = OSError("unreachable")
-    entry = _add_entry(hass)
+    entry = _old_entry(hass)
 
     assert not await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
 
     assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert entry.error_reason_translation_key == "cannot_connect"
+
+
+async def test_unsupported_model(hass: HomeAssistant, mock_integration_client: AsyncMock) -> None:
+    """An entry with a model this version does not know fails with a clear reason."""
+    entry = make_entry(hass, {CONF_MODEL: "XX9999"})
+
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert entry.error_reason_translation_key == "model_unsupported"
+    mock_integration_client.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("options", "host"), [({CONF_HOST: NEW_HOST}, NEW_HOST), ({}, ENTRY_DATA[CONF_HOST])]
+)
+async def test_migrate_address_from_options(
+    hass: HomeAssistant,
+    mock_integration_client: AsyncMock,
+    options: dict[str, str],
+    host: str,
+) -> None:
+    """An address that was changed under Configure moves to the entry data."""
+    entry = make_entry(hass, options=options, minor_version=1)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.minor_version == 2
+    assert entry.data[CONF_HOST] == host
+    assert entry.options == {}
+    mock_integration_client.assert_awaited_once_with(host)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_entry_of_a_newer_version(
+    hass: HomeAssistant, mock_integration_client: AsyncMock
+) -> None:
+    """An entry made by a newer, incompatible version is left alone."""
+    entry = make_entry(hass, version=2)
+
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+
+    assert entry.state is ConfigEntryState.MIGRATION_ERROR
 
 
 async def test_setup_fetches_missing_status(
     hass: HomeAssistant, mock_integration_client: AsyncMock
 ) -> None:
     """Test an old entry without stored status fetches and stores it."""
-    data = {key: value for key, value in ENTRY_DATA.items() if key != CONF_STATUS}
-    entry = _add_entry(hass, data)
+    entry = _old_entry(hass)
 
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
@@ -90,8 +132,7 @@ async def test_setup_retry_when_status_fails(
     """Test setup is retried and the client released when the first status fails."""
     client = mock_integration_client.client
     client.get_status = AsyncMock(side_effect=OSError("no answer"))
-    data = {key: value for key, value in ENTRY_DATA.items() if key != CONF_STATUS}
-    entry = _add_entry(hass, data)
+    entry = _old_entry(hass)
 
     assert not await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
@@ -105,7 +146,7 @@ async def test_stop_event_closes_connection(
 ) -> None:
     """Stopping Home Assistant closes the device connection; the entry stays loaded."""
     client = mock_integration_client.client
-    entry = _add_entry(hass)
+    entry = make_entry(hass)
 
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
@@ -133,7 +174,7 @@ async def test_unload_removes_stop_listener(
     hass: HomeAssistant, mock_integration_client: AsyncMock
 ) -> None:
     """After an unload the integration no longer reacts to the stop event."""
-    entry = _add_entry(hass)
+    entry = make_entry(hass)
 
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()

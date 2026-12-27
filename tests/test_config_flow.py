@@ -4,7 +4,6 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.philips_airpurifier_local.config_flow import host_valid
 from custom_components.philips_airpurifier_local.const import (
@@ -19,6 +18,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
 
+from .conftest import make_entry
 from .const import (
     DEVICE_ID,
     ENTRY_DATA,
@@ -42,25 +42,13 @@ def _set_status(mock_flow_client: AsyncMock, status: dict[str, Any]) -> None:
     mock_flow_client.client.get_status = AsyncMock(return_value=(dict(status), 60))
 
 
-def _add_entry(hass: HomeAssistant, host: str = HOST) -> MockConfigEntry:
-    """Add an existing config entry for the test device."""
-    entry = MockConfigEntry(
-        domain=DOMAIN,
-        unique_id=DEVICE_ID,
-        title="AC2889 Bedroom",
-        data={**ENTRY_DATA, CONF_HOST: host},
-    )
-    entry.add_to_hass(hass)
-    return entry
-
-
 # --- helpers ---------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
     ("host", "valid"),
     [
-        ("192.168.1.50", True),
+        ("192.0.2.50", True),
         ("fe80::1", True),
         ("purifier.local", True),
         ("my-purifier", True),
@@ -207,7 +195,7 @@ async def test_user_flow_already_configured(
     hass: HomeAssistant, mock_flow_client: AsyncMock
 ) -> None:
     """Test the same device cannot be added twice and its host gets updated."""
-    entry = _add_entry(hass, host="192.168.1.10")
+    entry = make_entry(hass, {CONF_HOST: "192.0.2.10"})
 
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": SOURCE_USER}, data={CONF_HOST: HOST}
@@ -233,7 +221,7 @@ async def test_dhcp_flow_success(hass: HomeAssistant, mock_flow_client: AsyncMoc
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert result["title"] == "AC2889 Bedroom"
+    assert result["title"] == "AC2889/10 Bedroom"
     assert result["data"] == {
         CONF_HOST: HOST,
         CONF_MODEL: "AC2889",
@@ -285,7 +273,7 @@ async def test_dhcp_flow_unsupported(
 
 async def test_dhcp_flow_updates_host(hass: HomeAssistant, mock_flow_client: AsyncMock) -> None:
     """Test DHCP discovery of a known device updates its host."""
-    entry = _add_entry(hass, host="192.168.1.10")
+    entry = make_entry(hass, {CONF_HOST: "192.0.2.10"})
 
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": SOURCE_DHCP}, data=DHCP_INFO
@@ -296,23 +284,24 @@ async def test_dhcp_flow_updates_host(hass: HomeAssistant, mock_flow_client: Asy
     assert entry.data[CONF_HOST] == HOST
 
 
-# --- options flow ----------------------------------------------------------
+# --- reconfigure flow --------------------------------------------------------
 
 
-async def test_options_flow_success(hass: HomeAssistant, mock_flow_client: AsyncMock) -> None:
-    """Test changing the host of the same device."""
-    entry = _add_entry(hass)
+async def test_reconfigure_flow_success(hass: HomeAssistant, mock_flow_client: AsyncMock) -> None:
+    """The address of the same device can be changed."""
+    entry = make_entry(hass)
 
-    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await entry.start_reconfigure_flow(hass)
     assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "init"
+    assert result["step_id"] == "reconfigure"
 
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {CONF_HOST: NEW_HOST}
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_HOST: f" {NEW_HOST} "}
     )
 
-    assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert entry.options == {CONF_HOST: NEW_HOST}
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert entry.data == {**ENTRY_DATA, CONF_HOST: NEW_HOST}
 
 
 @pytest.mark.parametrize(
@@ -324,7 +313,7 @@ async def test_options_flow_success(hass: HomeAssistant, mock_flow_client: Async
         (NEW_HOST, None, {**STATUS_AC2889, "DeviceId": OTHER_DEVICE_ID}, "different_device"),
     ],
 )
-async def test_options_flow_errors(
+async def test_reconfigure_flow_errors(
     hass: HomeAssistant,
     mock_flow_client: AsyncMock,
     host: str,
@@ -332,24 +321,53 @@ async def test_options_flow_errors(
     status: dict[str, Any],
     error: str,
 ) -> None:
-    """Test the options flow reports errors and can recover."""
-    entry = _add_entry(hass)
+    """The reconfigure flow reports errors, keeps the old address and can recover."""
+    entry = make_entry(hass)
     client: MagicMock = mock_flow_client.client
     _set_status(mock_flow_client, status)
     mock_flow_client.side_effect = side_effect
 
-    result = await hass.config_entries.options.async_init(entry.entry_id)
-    result = await hass.config_entries.options.async_configure(result["flow_id"], {CONF_HOST: host})
+    result = await entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_HOST: host})
 
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {CONF_HOST: error}
+    assert entry.data[CONF_HOST] == HOST
 
     mock_flow_client.side_effect = None
     mock_flow_client.return_value = client
     _set_status(mock_flow_client, STATUS_AC2889)
-    result = await hass.config_entries.options.async_configure(
+    result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {CONF_HOST: NEW_HOST}
     )
 
-    assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert entry.options == {CONF_HOST: NEW_HOST}
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert entry.data[CONF_HOST] == NEW_HOST
+
+
+async def test_reconfigure_flow_same_address(
+    hass: HomeAssistant, mock_flow_client: AsyncMock
+) -> None:
+    """Without a new address the entry only reloads, no second connection is made."""
+    entry = make_entry(hass)
+
+    result = await entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_HOST: HOST})
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert entry.data == ENTRY_DATA
+    mock_flow_client.assert_not_awaited()
+
+
+async def test_unexpected_status_format(hass: HomeAssistant, mock_flow_client: AsyncMock) -> None:
+    """Something that is not a Philips device gives a clear error."""
+    mock_flow_client.client.get_status = AsyncMock(return_value=(["no", "status"], 60))
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}, data={CONF_HOST: HOST}
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {CONF_HOST: "connect"}

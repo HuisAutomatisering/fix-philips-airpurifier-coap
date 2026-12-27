@@ -39,20 +39,20 @@ def test_missing_mac_is_ignored() -> None:
 
 ARP_TABLE = """\
 IP address       HW type     Flags       HW address            Mask     Device
-192.168.1.5      0x1         0x2         aa:aa:aa:aa:aa:aa     *        end0
-192.168.1.50     0x1         0x0         00:00:00:00:00:00     *        wlan0
-192.168.1.50     0x1         0x2         68:79:C4:01:02:03     *        end0
-192.168.1.51     0x1         0x0         00:00:00:00:00:00     *        end0
+192.0.2.5      0x1         0x2         aa:aa:aa:aa:aa:aa     *        end0
+192.0.2.50     0x1         0x0         00:00:00:00:00:00     *        wlan0
+192.0.2.50     0x1         0x2         68:79:C4:01:02:03     *        end0
+192.0.2.51     0x1         0x0         00:00:00:00:00:00     *        end0
 """
 
 
 def test_mac_from_arp_table() -> None:
     """The MAC address belongs to exactly the given address and is really known."""
-    assert mac_from_arp_table(ARP_TABLE, {"192.168.1.50"}) == "68:79:c4:01:02:03"
-    assert mac_from_arp_table(ARP_TABLE, {"192.168.1.51"}) is None
-    assert mac_from_arp_table(ARP_TABLE, {"192.168.1.52"}) is None
+    assert mac_from_arp_table(ARP_TABLE, {"192.0.2.50"}) == "68:79:c4:01:02:03"
+    assert mac_from_arp_table(ARP_TABLE, {"192.0.2.51"}) is None
+    assert mac_from_arp_table(ARP_TABLE, {"192.0.2.52"}) is None
     assert mac_from_arp_table(ARP_TABLE, {"fe80::1"}) is None
-    assert mac_from_arp_table("", {"192.168.1.50"}) is None
+    assert mac_from_arp_table("", {"192.0.2.50"}) is None
 
 
 async def test_mac_address_of_host(
@@ -62,16 +62,16 @@ async def test_mac_address_of_host(
     table = tmp_path / "arp"
     table.write_text(ARP_TABLE)
     monkeypatch.setattr(integration, "ARP_TABLE", str(table))
-    lookup = AsyncMock(return_value=[(2, 1, 6, "", ("192.168.1.50", 0))])
+    lookup = AsyncMock(return_value=[(2, 1, 6, "", ("192.0.2.50", 0))])
     monkeypatch.setattr(hass.loop, "getaddrinfo", lookup)
 
-    for host in ("192.168.1.50", "purifier"):
+    for host in ("192.0.2.50", "purifier"):
         mac = await integration.async_get_mac_address_from_host(hass, host)
         assert mac == "68:79:c4:01:02:03"
 
     # not Linux, or the table is not readable
     monkeypatch.setattr(integration, "ARP_TABLE", str(tmp_path / "missing"))
-    assert await integration.async_get_mac_address_from_host(hass, "192.168.1.50") is None
+    assert await integration.async_get_mac_address_from_host(hass, "192.0.2.50") is None
 
     # unknown host name
     lookup.side_effect = OSError("Name or service not known")

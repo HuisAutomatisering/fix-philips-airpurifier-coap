@@ -6,7 +6,7 @@ fails when it finds anything that could send data elsewhere:
 
 1. Manifest: the IoT class is local, only the dependencies and Python
    requirements explicitly allowed below.
-2. Device client: the integration's CoAPClient (encrypted CoAP over UDP, port
+2. Device client: the integration's CoAPClient (CoAP over UDP, port
    5683) is only created in the files allowed below, only for the configured
    host, and never with another port. Only the client's own file may use
    aiocoap, as a client, and only for messages to that host and port.
@@ -35,7 +35,7 @@ import sys
 # Settings for this integration (Philips CoAP: UDP to the device, port 5683)
 # ---------------------------------------------------------------------------
 # The only network client: CoAPClient.create(host) from coap_client.py. It talks
-# encrypted CoAP over UDP to coap://<host>:5683 and nowhere else.
+# CoAP over UDP to coap://<host>:5683 and nowhere else.
 CLIENT_FACTORY = ("CoAPClient", "create")
 # Files that may create the client: config flow (connection test), setup and
 # the coordinator (reconnect).

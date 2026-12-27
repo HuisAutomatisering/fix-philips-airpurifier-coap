@@ -36,6 +36,9 @@ class FakePhilipsDevice(asyncio.DatagramProtocol):
         self.silent = False  # receive everything, answer nothing
         self.status_ignored_after_sync = 0.0  # seconds a status request is ignored after a sync
         self.status_requests_to_drop = 0  # number of status requests that get lost
+        self.only_changes = False  # send a status only when something changes, like many devices
+        self.damaged = 0  # number of status messages that arrive damaged
+        self.info: dict[str, Any] | None = {"device_id": status["DeviceId"], "name": "Purifier"}
         self.dropped: list[tuple[tuple[str, int], bytes]] = []  # address and token of those
         self.resets = 0  # answers the client refused
         self._synced_at = 0.0
@@ -77,11 +80,15 @@ class FakePhilipsDevice(asyncio.DatagramProtocol):
         elif path == "/sys/dev/status" and self.status_requests_to_drop:
             self.status_requests_to_drop -= 1
             self.dropped.append((addr, request.token))
+        elif path == "/sys/dev/info" and self.info is not None:
+            self._send(addr, request.token, CONTENT, json.dumps(self.info).encode())
         elif path == "/sys/dev/status":
             if request.opt.observe == 0:
                 self._observers[addr] = request.token
             elif request.opt.observe == 1:
                 self._observers.pop(addr, None)
+            if self.only_changes:
+                return
             self._send(
                 addr,
                 request.token,
@@ -119,7 +126,14 @@ class FakePhilipsDevice(asyncio.DatagramProtocol):
         for addr, token in self.dropped:
             self._send(addr, token, CONTENT, self._encrypted_status(), observe=True)
 
+    def forget_observers(self) -> None:
+        """Forget who wants the status, like a device after a restart."""
+        self._observers.clear()
+
     def _encrypted_status(self) -> bytes:
+        if self.damaged:
+            self.damaged -= 1
+            return b"damaged"
         payload = json.dumps({"state": {"reported": self.status}})
         self._counter = next_counter(self._counter)
         return encrypt(self._counter, payload).encode()

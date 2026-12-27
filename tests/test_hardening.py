@@ -24,9 +24,9 @@ from homeassistant.config_entries import SOURCE_USER
 from homeassistant.const import CONF_HOST
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 
-from .conftest import DOMAIN_MODULE, make_client
+from .conftest import DOMAIN_MODULE, make_client, make_entry
 from .const import DEVICE_ID, HOST, STATUS_AC2889
 
 # --- helpers ---------------------------------------------------------------
@@ -44,7 +44,7 @@ def test_clamp_max_age(value: Any, expected: int) -> None:
 @pytest.mark.parametrize(
     ("host", "expected"),
     [
-        ("192.168.1.50", "192.168.1.50"),
+        ("192.0.2.50", "192.0.2.50"),
         ("fe80::1", "[fe80::1]"),
         ("purifier.local", "purifier.local"),
     ],
@@ -94,18 +94,18 @@ async def test_first_refresh_clamps_max_age(hass: HomeAssistant) -> None:
     """A Max-Age of 0 must not turn the watchdog into a reconnect loop."""
     client = make_client()
     client.get_status = AsyncMock(return_value=(dict(STATUS_AC2889), 0))
-    coordinator = Coordinator(hass, client, HOST, None)
+    coordinator = Coordinator(hass, make_entry(hass), client, HOST, None)
 
     await coordinator.async_first_refresh()
 
     assert coordinator._timeout == 15
-    assert coordinator._timer_disconnected._timeout == 45
+    assert coordinator._timer._timeout == 45
     await coordinator.shutdown()
 
 
 async def test_reconnect_backoff_and_reset(hass: HomeAssistant) -> None:
     """Failed reconnects back off up to the maximum; fresh data resets the interval."""
-    coordinator = Coordinator(hass, make_client(), HOST, dict(STATUS_AC2889))
+    coordinator = Coordinator(hass, make_entry(hass), make_client(), HOST, dict(STATUS_AC2889))
     coordinator._timeout = 15  # watchdog 45 s
 
     delays = []
@@ -114,11 +114,11 @@ async def test_reconnect_backoff_and_reset(hass: HomeAssistant) -> None:
         new=AsyncMock(side_effect=OSError("unreachable")),
     ):
         for _ in range(4):
-            await coordinator.reconnect()
-            await coordinator._reconnect_task
-            delays.append(coordinator._timer_disconnected._timeout)
+            await coordinator.check_connection()
+            await coordinator._check_task
+            delays.append(coordinator._timer._timeout)
 
-    assert delays == [90, 180, 300, 300]
+    assert delays == [30, 60, 120, 240]
 
     # the device answers again: back to the normal watchdog interval
     client = make_client()
@@ -132,7 +132,7 @@ async def test_reconnect_backoff_and_reset(hass: HomeAssistant) -> None:
     await coordinator._async_observe_status()
 
     assert coordinator._failures == 0
-    assert coordinator._timer_disconnected._timeout == 45
+    assert coordinator._timer._timeout == 45
     await coordinator.shutdown()
 
 
@@ -143,7 +143,7 @@ async def test_shutdown_is_idempotent_and_tolerant(
     caplog.set_level(logging.DEBUG, logger=DOMAIN_MODULE)
     client = make_client()
     client.shutdown = AsyncMock(side_effect=OSError("already gone"))
-    coordinator = Coordinator(hass, client, HOST, dict(STATUS_AC2889))
+    coordinator = Coordinator(hass, make_entry(hass), client, HOST, dict(STATUS_AC2889))
 
     await coordinator.shutdown()
     await coordinator.shutdown()
@@ -154,9 +154,9 @@ async def test_shutdown_is_idempotent_and_tolerant(
 
     # the watchdog firing after the close does not start a new connection
     with patch(f"{DOMAIN_MODULE}.coordinator.CoAPClient.create", new=AsyncMock()) as create:
-        await coordinator.reconnect()
+        await coordinator.check_connection()
     create.assert_not_awaited()
-    assert coordinator._reconnect_task is None
+    assert coordinator._check_task is None
 
 
 async def test_shutdown_does_not_hang_on_silent_device(
@@ -170,11 +170,67 @@ async def test_shutdown_does_not_hang_on_silent_device(
         await asyncio.Event().wait()
 
     client.shutdown = _hang
-    coordinator = Coordinator(hass, client, HOST, dict(STATUS_AC2889))
+    coordinator = Coordinator(hass, make_entry(hass), client, HOST, dict(STATUS_AC2889))
 
     async with asyncio.timeout(2):
         await coordinator.shutdown()
     assert coordinator.closed
+
+
+async def test_first_refresh_needs_a_status(hass: HomeAssistant) -> None:
+    """An answer that is not a status lets Home Assistant retry the setup."""
+    client = make_client()
+    client.get_status = AsyncMock(return_value=("nonsense", 60))
+    coordinator = Coordinator(hass, make_entry(hass), client, HOST, None)
+
+    with pytest.raises(ConfigEntryNotReady) as error:
+        await coordinator.async_first_refresh()
+    assert error.value.translation_key == "cannot_connect"
+    await coordinator.shutdown()
+
+
+async def test_new_reconnect_replaces_the_old_one(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A reconnect that is still busy is cancelled; a broken old connection does no harm."""
+    caplog.set_level(logging.DEBUG, logger=DOMAIN_MODULE)
+    client = make_client()
+    client.shutdown = AsyncMock(side_effect=OSError("already gone"))
+    coordinator = Coordinator(hass, make_entry(hass), client, HOST, dict(STATUS_AC2889))
+
+    async def _hang(host: str) -> None:
+        await asyncio.Event().wait()
+
+    with patch(f"{DOMAIN_MODULE}.coordinator.CoAPClient.create", new=_hang):
+        await coordinator.check_connection()
+        await asyncio.sleep(0)
+        first = coordinator._check_task
+        assert first is not None
+        await coordinator.check_connection()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        assert "already gone" in caplog.text
+        await coordinator.shutdown()
+
+
+async def test_shutdown_while_the_watchdog_fires(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Closing the connection from within the watchdog callback is fine."""
+    caplog.set_level(logging.DEBUG, logger=DOMAIN_MODULE)
+    coordinator = Coordinator(hass, make_entry(hass), make_client(), HOST, dict(STATUS_AC2889))
+    done = asyncio.Event()
+
+    async def _close() -> None:
+        await coordinator.shutdown()
+        done.set()
+
+    coordinator._timer._callback = _close
+    coordinator._timer.setTimeout(0)
+    async with asyncio.timeout(5):
+        await done.wait()
+    assert coordinator.closed
+    assert "was firing during shutdown" in caplog.text
 
 
 # --- coordinator: command pacing --------------------------------------------
@@ -200,19 +256,42 @@ async def test_commands_one_at_a_time_and_paced(
         return True
 
     client.set_control_values = _send
-    coordinator = Coordinator(hass, client, HOST, dict(STATUS_AC2889))
+    coordinator = Coordinator(hass, make_entry(hass), client, HOST, dict(STATUS_AC2889))
 
-    results = await asyncio.gather(
+    await asyncio.gather(
         *(coordinator.async_set_control_value("pwr", str(i % 2)) for i in range(3))
     )
 
-    assert results == [True, True, True]
+    assert len(starts) == 3
     assert max_active == 1
     assert all(b - a >= 0.04 for a, b in zip(starts, starts[1:], strict=False))
     await coordinator.shutdown()
 
 
-async def test_command_timeout(hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("result", "key"),
+    [
+        (TimeoutError(), "command_timeout"),
+        (OSError("boom"), "command_failed"),
+        ([False], "command_refused"),
+    ],
+)
+async def test_command_errors_reach_the_user(hass: HomeAssistant, result: Any, key: str) -> None:
+    """A command that is not confirmed raises a translated error with the device name."""
+    client = make_client()
+    client.set_control_values = AsyncMock(side_effect=result)
+    coordinator = Coordinator(hass, make_entry(hass), client, HOST, dict(STATUS_AC2889))
+
+    with pytest.raises(HomeAssistantError) as error:
+        await coordinator.async_set_control_value("pwr", "1")
+
+    assert error.value.translation_domain == DOMAIN
+    assert error.value.translation_key == key
+    assert error.value.translation_placeholders["name"] == "AC2889/10 Bedroom"
+    await coordinator.shutdown()
+
+
+async def test_command_does_not_hang(hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch) -> None:
     """A device that does not answer gives a clear error instead of hanging."""
     monkeypatch.setattr(coord_module, "COMMAND_TIMEOUT", 0.05)
     client = make_client()
@@ -222,27 +301,21 @@ async def test_command_timeout(hass: HomeAssistant, monkeypatch: pytest.MonkeyPa
         return True
 
     client.set_control_values = _hang
-    coordinator = Coordinator(hass, client, HOST, dict(STATUS_AC2889))
+    coordinator = Coordinator(hass, make_entry(hass), client, HOST, dict(STATUS_AC2889))
 
-    with pytest.raises(HomeAssistantError):
+    with pytest.raises(HomeAssistantError) as error:
         await coordinator.async_set_control_value("pwr", "1")
+    assert error.value.translation_key == "command_timeout"
+    assert coordinator._timer._timeout == 1  # check the connection now
     await coordinator.shutdown()
 
 
-async def test_command_error_and_unconfirmed(
-    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Transport errors become HomeAssistantError; unconfirmed commands are logged."""
-    client = make_client()
-    coordinator = Coordinator(hass, client, HOST, dict(STATUS_AC2889))
-
-    client.set_control_values = AsyncMock(side_effect=OSError("boom"))
-    with pytest.raises(HomeAssistantError):
+async def test_command_without_connection(hass: HomeAssistant) -> None:
+    """A command before the first connection raises an error too."""
+    coordinator = Coordinator(hass, make_entry(hass), None, HOST, dict(STATUS_AC2889))
+    with pytest.raises(HomeAssistantError) as error:
         await coordinator.async_set_control_value("pwr", "1")
-
-    client.set_control_values = AsyncMock(return_value=False)
-    assert await coordinator.async_set_control_value("pwr", "1") is False
-    assert "did not confirm" in caplog.text
+    assert error.value.translation_key == "command_failed"
     await coordinator.shutdown()
 
 

@@ -7,9 +7,9 @@ from custom_components.philips_airpurifier_local.const import (
 )
 from homeassistant.const import CONF_HOST, CONF_NAME
 
-HOST = "192.168.1.50"
-NEW_HOST = "192.168.1.51"
-DEVICE_ID = "3c84c6c8123311ebb1ae8e3584d00715"
+HOST = "192.0.2.50"
+NEW_HOST = "192.0.2.51"
+DEVICE_ID = "0123456789abcdef0123456789abcdef"
 OTHER_DEVICE_ID = "ffffffffffffffffffffffffffffffff"
 MAC = "aa:bb:cc:dd:ee:ff"
 
@@ -20,7 +20,7 @@ STATUS_AC2889 = {
     "modelid": "AC2889/10",
     "swversion": "0.2.1",
     "DeviceId": DEVICE_ID,
-    "ProductId": "85bc26fae62611e8a1e3061302926720",
+    "ProductId": "fedcba9876543210fedcba9876543210",
     "WifiVersion": "AWS_Philips_AIR@62.1",
     "pwr": "1",
     "mode": "P",

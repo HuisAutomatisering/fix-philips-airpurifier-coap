@@ -1,6 +1,13 @@
 [project]
 name = "philips-airpurifier-local"
-version = "0.39.10"
+version = "0.40.2"
 description = "Home Assistant custom integration for Philips air purifiers over CoAP"
 license = "MIT"
 requires-python = ">=3.13"
+
+[tool.coverage.run]
+source = ["custom_components"]
+
+[tool.coverage.report]
+fail_under = 95
+show_missing = true
