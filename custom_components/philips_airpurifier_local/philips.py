@@ -129,6 +129,9 @@ class PhilipsGenericFanBase(PhilipsGenericControlBase, FanEntity):
     STATE_POWER_OFF = "0"
 
     KEY_OSCILLATION = None
+    # keys that are not compared when the preset is read, because the device changes
+    # them itself within a preset (for example the fan speed in auto)
+    PRESET_IGNORED_KEYS: ClassVar = ()
 
     def __init__(
         self,
@@ -210,6 +213,8 @@ class PhilipsGenericFanBase(PhilipsGenericControlBase, FanEntity):
 
         for preset_mode, status_pattern in self._available_preset_modes.items():
             for k, v in status_pattern.items():
+                if k in self.PRESET_IGNORED_KEYS:
+                    continue
                 # check if the speed sensor also used for presets is different from the setting field
                 if self.REPLACE_PRESET is not None and k == self.REPLACE_PRESET[0]:
                     k = self.REPLACE_PRESET[1]
@@ -490,6 +495,10 @@ class PhilipsAC085085(PhilipsAC085011):
 
 class PhilipsAC0950(PhilipsNew2GenericFan):
     """AC0950."""
+
+    # in auto the device sets the fan speed (D0310D) itself; the mode (D0310C) is
+    # different for every preset, so the speed is not needed to read the preset
+    PRESET_IGNORED_KEYS: ClassVar = (PhilipsApi.NEW2_MODE_C,)
 
     AVAILABLE_PRESET_MODES: ClassVar = {
         PresetMode.AUTO: {
@@ -1100,6 +1109,10 @@ class PhilipsAC3259(PhilipsGenericFan):
 
 class PhilipsAC3420(PhilipsNew2GenericFan):
     """AC3420."""
+
+    # in auto the device sets the fan speed (D0310D) itself; the mode (D0310C) is
+    # different for every preset, so the speed is not needed to read the preset
+    PRESET_IGNORED_KEYS: ClassVar = (PhilipsApi.NEW2_MODE_C,)
 
     AVAILABLE_PRESET_MODES: ClassVar = {
         PresetMode.AUTO: {
