@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-import logging
-from typing import Any, ClassVar, cast
+from collections.abc import Callable
+from typing import Any, ClassVar
 
 from homeassistant.components.climate import ClimateEntity
 from homeassistant.components.climate.const import (
+    ATTR_HVAC_MODE,
     SWING_OFF,
     SWING_ON,
     ClimateEntityFeature,
@@ -17,14 +18,14 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_TEMPERATURE, MAJOR_VERSION, MINOR_VERSION, UnitOfTemperature
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import Entity
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .config_entry_data import ConfigEntryData
+from .config_entry_data import ConfigEntryData, PhilipsConfigEntry
 from .const import HEATER_TYPES, SWITCH_OFF, SWITCH_ON, FanAttributes, PresetMode
 from .helpers import safe_float
-from .philips import PhilipsGenericControlBase, model_to_class
+from .philips import PhilipsGenericControlBase, available_features, available_patterns
 
-_LOGGER = logging.getLogger(__name__)
+# the coordinator sends one command at a time to each device
+PARALLEL_UPDATES = 0
 
 # Home Assistant 2026.11 renamed the climate temperature properties to native_*
 # (the old names stop working in 2027.11). Use the names this version expects.
@@ -33,68 +34,33 @@ NATIVE_TEMPERATURE = (MAJOR_VERSION, MINOR_VERSION) >= (2026, 11)
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    entry: PhilipsConfigEntry,
+    async_add_entities: Callable[[list[Entity]], None],
 ) -> None:
     """Set up the climate platform."""
-
-    config_entry_data: ConfigEntryData = entry.runtime_data
-
-    model = config_entry_data.device_information.model
-
-    model_class = model_to_class.get(cast(Any, model))
-    if model_class:
-        available_heaters: list[str] = []
-        available_preset_modes: dict[str, dict[str, Any]] = {}
-        available_oscillation: dict[str, dict[str, Any]] = {}
-        available_heating_actions: dict[str, dict[str, Any]] = {}
-
-        for cls in reversed(model_class.__mro__):
-            # Get the available heaters from the base classes
-            cls_available_heaters = getattr(cls, "AVAILABLE_HEATERS", [])
-            available_heaters.extend(cls_available_heaters)
-
-            # Get the available preset modes from the base classes
-            cls_available_preset_modes = getattr(cls, "AVAILABLE_PRESET_MODES", [])
-            available_preset_modes.update(cls_available_preset_modes)
-
-            # Get the available oscillation from the base classes
-            cls_available_oscillation = getattr(cls, "KEY_OSCILLATION", {})
-            if cls_available_oscillation:
-                available_oscillation.update(cls_available_oscillation)
-
-            # Get the available heating actions from the base classes
-            cls_available_heating_actions = getattr(cls, "KEY_HEATING_ACTION", {})
-            if cls_available_heating_actions:
-                available_heating_actions.update(cls_available_heating_actions)
-
-        heaters: list[Entity] = [
-            cast(
-                Entity,
-                PhilipsHeater(
-                    hass,
-                    entry,
-                    config_entry_data,
-                    heater,
-                    available_preset_modes,
-                    available_oscillation,
-                    available_heating_actions,
-                ),
+    data = entry.runtime_data
+    model = data.device_information.model
+    available = available_features(model, "AVAILABLE_HEATERS")
+    async_add_entities(
+        [
+            PhilipsHeater(
+                hass,
+                entry,
+                data,
+                kind,
+                available_patterns(model, "AVAILABLE_PRESET_MODES"),
+                available_patterns(model, "KEY_OSCILLATION"),
+                available_patterns(model, "KEY_HEATING_ACTION"),
             )
-            for heater in HEATER_TYPES
-            if heater in available_heaters
+            for kind in HEATER_TYPES
+            if kind in available
         ]
-        async_add_entities(heaters, False)
-
-    else:
-        _LOGGER.error("Unsupported model: %s", model)
-        return
+    )
 
 
 class PhilipsHeater(PhilipsGenericControlBase, ClimateEntity):
     """Define a Philips AirPurifier heater."""
 
-    _attr_is_on: bool | None = False
     if NATIVE_TEMPERATURE:
         _attr_native_temperature_unit: str = UnitOfTemperature.CELSIUS
     else:
@@ -117,21 +83,25 @@ class PhilipsHeater(PhilipsGenericControlBase, ClimateEntity):
         available_oscillation: dict[str, dict[str, Any]],
         available_heating_actions: dict[str, dict[str, Any]],
     ) -> None:
-        """Initialize the select."""
+        """Initialize the heater."""
 
         super().__init__(hass, config, config_entry_data)
 
-        self._model = config_entry_data.device_information.model
+        self._description: dict[str, Any] = HEATER_TYPES[heater]
 
-        self._description: dict[str, Any] = cast(dict[str, Any], HEATER_TYPES[heater])
-
+        model = config_entry_data.device_information.model
         device_id = config_entry_data.device_information.device_id
-        self._attr_unique_id = f"{self._model}-{device_id}-{heater.lower()}"
+        self._attr_unique_id = f"{model}-{device_id}-{heater.lower()}"
 
         # preset modes in the climate entity are used for HVAC, so we use fan modes
         self._heater_preset_modes: dict[str, dict[str, Any]] = available_preset_modes
-        self._preset_modes = list(available_preset_modes.keys())
-        self._attr_preset_modes = self._preset_modes
+        self._attr_preset_modes = list(available_preset_modes)
+        # the automatic mode has another name on some models
+        self._auto_preset = (
+            PresetMode.AUTO_PLUS
+            if PresetMode.AUTO_PLUS in available_preset_modes
+            else PresetMode.AUTO
+        )
 
         self._power_key = self._description[FanAttributes.POWER]
         self._temperature_target_key = heater.partition("#")[0]
@@ -184,6 +154,8 @@ class PhilipsHeater(PhilipsGenericControlBase, ClimateEntity):
     @property
     def hvac_action(self) -> HVACAction | None:
         """Return the current HVAC action."""
+        if self.is_on is None:
+            return None
         if not self.is_on:
             return HVACAction.OFF
 
@@ -197,9 +169,11 @@ class PhilipsHeater(PhilipsGenericControlBase, ClimateEntity):
     @property
     def hvac_mode(self) -> HVACMode | None:
         """Return the current HVAC mode."""
+        if self.is_on is None:
+            return None
         if not self.is_on:
             return HVACMode.OFF
-        if self.preset_mode == PresetMode.AUTO:
+        if self.preset_mode == self._auto_preset:
             return HVACMode.AUTO
         if self.preset_mode == PresetMode.VENTILATION:
             return HVACMode.FAN_ONLY
@@ -210,10 +184,10 @@ class PhilipsHeater(PhilipsGenericControlBase, ClimateEntity):
         if hvac_mode == HVACMode.OFF:
             await self.async_turn_off()
         elif hvac_mode == HVACMode.AUTO:
-            await self.async_set_preset_mode(PresetMode.AUTO)
+            await self.async_set_preset_mode(self._auto_preset)
         elif hvac_mode == HVACMode.FAN_ONLY:
             await self.async_set_preset_mode(PresetMode.VENTILATION)
-        elif hvac_mode == HVACMode.HEAT:
+        else:
             await self.async_set_preset_mode(PresetMode.LOW)
 
     @property
@@ -232,79 +206,39 @@ class PhilipsHeater(PhilipsGenericControlBase, ClimateEntity):
         return None
 
     async def async_set_preset_mode(self, preset_mode: str) -> None:
-        """Set the fan mode of the heater."""
-        if not self._attr_preset_modes or preset_mode not in self._attr_preset_modes:
-            return
-
-        status_pattern = self._heater_preset_modes.get(preset_mode)
-        if status_pattern is None:
-            return
-
-        await self.coordinator.async_set_control_values(status_pattern)
-        self._device_status.update(status_pattern)
-        self._handle_coordinator_update()
+        """Set the fan mode of the heater; Home Assistant only passes on one from the list."""
+        await self._async_send(self._heater_preset_modes[preset_mode])
 
     @property
     def swing_mode(self) -> str | None:
         """Return the current swing mode."""
-        if not self._oscillation_key:
-            return None
-
         value = self._device_status.get(self._oscillation_key)
-        if value == self._oscillation_modes.get(SWITCH_OFF):
-            return SWING_OFF
-
-        return SWING_ON
+        if value is None:
+            return None
+        return SWING_OFF if value == self._oscillation_modes[SWITCH_OFF] else SWING_ON
 
     async def async_set_swing_mode(self, swing_mode: str) -> None:
-        """Set the swing mode of the heater."""
-        if not self._attr_swing_modes or swing_mode not in self._attr_swing_modes:
-            return
-
-        value = (
-            self._oscillation_modes[SWITCH_ON]
-            if swing_mode == SWING_ON
-            else self._oscillation_modes[SWITCH_OFF]
-        )
-
-        await self.coordinator.async_set_control_value(self._oscillation_key, value)
-        self._device_status[self._oscillation_key] = value
-        self._handle_coordinator_update()
+        """Set the swing mode of the heater (only offered by heaters that can oscillate)."""
+        value = self._oscillation_modes[SWITCH_ON if swing_mode == SWING_ON else SWITCH_OFF]
+        await self._async_send({self._oscillation_key: value})
 
     @property
     def is_on(self) -> bool | None:
         """Return the device state."""
-        return self._device_status.get(self._power_key) != self._description[FanAttributes.OFF]
+        value = self._device_status.get(self._power_key)
+        return None if value is None else value != self._description[FanAttributes.OFF]
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn on the device."""
-        await self.coordinator.async_set_control_values(
-            data={
-                self._power_key: self._description[FanAttributes.ON],
-            }
-        )
-        self._device_status[self._power_key] = self._description[FanAttributes.ON]
-        self._handle_coordinator_update()
+        await self._async_send({self._power_key: self._description[FanAttributes.ON]})
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off the device."""
-        await self.coordinator.async_set_control_values(
-            data={
-                self._power_key: self._description[FanAttributes.OFF],
-            }
-        )
-        self._device_status[self._power_key] = self._description[FanAttributes.OFF]
-        self._handle_coordinator_update()
+        await self._async_send({self._power_key: self._description[FanAttributes.OFF]})
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
-        """Select target temperature."""
-        raw_temperature = cast(int | float | str | None, kwargs.get(ATTR_TEMPERATURE))
-        if raw_temperature is None:
-            return
-
-        temperature = int(raw_temperature)
-
-        target = max(self._attr_min_temp, min(temperature, self._attr_max_temp))
-        await self.coordinator.async_set_control_value(self._temperature_target_key, target)
-        self._device_status[self._temperature_target_key] = temperature
-        self._handle_coordinator_update()
+        """Select target temperature; Home Assistant checks the range."""
+        if (hvac_mode := kwargs.get(ATTR_HVAC_MODE)) is not None:
+            await self.async_set_hvac_mode(hvac_mode)
+        target = max(self._attr_min_temp, min(int(kwargs[ATTR_TEMPERATURE]), self._attr_max_temp))
+        await self._async_send({self._temperature_target_key: target})

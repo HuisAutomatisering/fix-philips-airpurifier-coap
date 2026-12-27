@@ -4,23 +4,41 @@
     "abort": {
       "already_configured": "Gerät is bereits konfiguriert",
       "model_unsupported": "Modell nicht unterstützt",
-      "timeout": "Timeout, Verbindung zum Gerät nicht möglich"
+      "timeout": "Das Gerät antwortet nicht. Manche Geräte antworten nur, wenn sich etwas ändert: Versuche es erneut und schalte das Gerät aus und ein, während du wartest. Hilft das nicht, ziehe den Stecker für eine Minute, stecke ihn wieder ein und warte, bis das Gerät wieder im WLAN ist.",
+      "cannot_connect": "Verbindung zum Gerät nicht möglich",
+      "already_in_progress": "Dieses Gerät wird bereits eingerichtet",
+      "reconfigure_successful": "Die Adresse wurde geändert"
     },
     "step": {
       "user": {
         "title": "Neuer Philips AirPurifier",
         "data": {
           "host": "Hostname des Gerätes oder IP-Adresse"
+        },
+        "data_description": {
+          "host": "Hostname oder IP-Adresse des Philips-Geräts im lokalen Netzwerk. Eine feste IP-Adresse (DHCP-Reservierung) wird empfohlen."
         }
       },
       "confirm": {
         "description": "Modell {model} {name} einrichten?"
+      },
+      "reconfigure": {
+        "title": "Adresse des Philips-Geräts ändern",
+        "data": {
+          "host": "Hostname des Gerätes oder IP-Adresse"
+        },
+        "data_description": {
+          "host": "Neuer Hostname oder neue IP-Adresse desselben Philips-Geräts."
+        }
       }
     },
     "error": {
       "host": "Adresse des Gerätes ist erforderlich",
-      "connect": "Verbindung zum Gerät nicht möglich"
-    }
+      "connect": "Verbindung zum Gerät nicht möglich",
+      "timeout": "Das Gerät antwortet nicht. Manche Geräte antworten nur, wenn sich etwas ändert: Versuche es erneut und schalte das Gerät aus und ein, während du wartest. Hilft das nicht, ziehe den Stecker für eine Minute, stecke ihn wieder ein und warte, bis das Gerät wieder im WLAN ist.",
+      "different_device": "Das Gerät unter dieser Adresse ist nicht das konfigurierte Gerät"
+    },
+    "flow_title": "{name}"
   },
   "entity": {
     "fan": {
@@ -116,7 +134,8 @@
               "high": "Hoch",
               "medium": "Mittel",
               "low": "Niedrig",
-              "ventilation": "Belüftung"
+              "ventilation": "Belüftung",
+              "auto_plus": "Auto+"
             }
           },
           "swing_mode": {
@@ -155,7 +174,7 @@
       "pm25": {
         "name": "PM2.5"
       },
-      "gas": {
+      "gas_level": {
         "name": "Gaskonzentration"
       },
       "total_volatile_organic_compounds": {
@@ -214,7 +233,14 @@
     },
     "light": {
       "display_backlight": {
-        "name": "Hintergrundbeleuchtung"
+        "name": "Hintergrundbeleuchtung",
+        "state_attributes": {
+          "effect": {
+            "state": {
+              "auto": "Automatisch"
+            }
+          }
+        }
       },
       "light_brightness": {
         "name": "Helligkeit"
@@ -255,24 +281,66 @@
         "state": {
           "indoor_allergen_index": "Allergene (IAI)",
           "pm25": "PM2.5",
-          "gas": "Gaskonzentration"
+          "gas_level": "Gaskonzentration"
         }
       },
       "timer": {
         "name": "Timer",
         "state": {
           "off": "Aus",
-          "on": "An"
+          "30min": "30 Minuten",
+          "1h": "1 Stunde",
+          "2h": "2 Stunden",
+          "3h": "3 Stunden",
+          "4h": "4 Stunden",
+          "5h": "5 Stunden",
+          "6h": "6 Stunden",
+          "7h": "7 Stunden",
+          "8h": "8 Stunden",
+          "9h": "9 Stunden",
+          "10h": "10 Stunden",
+          "11h": "11 Stunden",
+          "12h": "12 Stunden"
         }
       }
     },
     "number": {
-      "oscillaton": {
+      "oscillation": {
         "name": "Oszillation"
       },
-      "target_temp": {
+      "target_temperature": {
         "name": "Zieltemperatur"
       }
+    }
+  },
+  "exceptions": {
+    "cannot_connect": {
+      "message": "Verbindung zum Philips-Gerät unter {host} nicht möglich."
+    },
+    "model_unsupported": {
+      "message": "Modell {model} wird von dieser Version der Integration nicht unterstützt."
+    },
+    "command_timeout": {
+      "message": "{name} hat nicht innerhalb von {seconds} Sekunden geantwortet."
+    },
+    "command_failed": {
+      "message": "Der Befehl an {name} konnte nicht gesendet werden: {error}"
+    },
+    "command_refused": {
+      "message": "{name} hat den Befehl nicht angenommen."
+    },
+    "invalid_mode": {
+      "message": "{mode} ist kein Modus dieses Luftbefeuchters. Wähle einen dieser Modi: {modes}."
+    }
+  },
+  "issues": {
+    "no_status": {
+      "title": "{name} sendet keinen Status",
+      "description": "{name} antwortet unter {host}, hat aber seit langer Zeit keinen Status mehr gesendet. Bis dahin sind die Werte in Home Assistant unbekannt.\n\nViele Philips-Geräte senden ihren Status nur, wenn sich etwas ändert. Bediene das Gerät also zuerst, zum Beispiel durch Aus- und Einschalten, in Home Assistant oder am Gerät selbst.\n\nÄndert sich in Home Assistant nichts? Dann hängt das Gerät: Ziehe den Stecker für eine Minute, stecke ihn wieder ein und warte, bis das Gerät wieder im WLAN ist. Diese Meldung verschwindet von selbst, sobald der Status eintrifft."
+    },
+    "wrong_device": {
+      "title": "Ein anderes Gerät nutzt die Adresse von {name}",
+      "description": "Das Philips-Gerät, das unter {host} antwortet, ist nicht {name}. Wahrscheinlich hat der Router diese Adresse einem anderen Gerät gegeben. Damit nicht das falsche Gerät gesteuert wird, ist {name} vorerst nicht verfügbar.\n\nSuche die aktuelle Adresse von {name} im Router. Gehe dann zu **Einstellungen** > **Geräte & Dienste** > **Philips AirPurifier Local**, öffne das Menü (drei Punkte) von {name} und wähle **Neu konfigurieren**.\n\nTipp: Eine feste IP-Adresse (DHCP-Reservierung im Router) verhindert das."
     }
   }
 }

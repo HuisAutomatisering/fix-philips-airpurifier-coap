@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, TypedDict
 
+from homeassistant.components.binary_sensor import BinarySensorDeviceClass
 from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
 from homeassistant.const import EntityCategory, UnitOfTemperature, UnitOfTime
 from homeassistant.helpers.typing import StateType
@@ -38,13 +39,20 @@ class SensorDescription(_SensorDescription, total=False):
     state_class: SensorStateClass
     native_unit_of_measurement: str | UnitOfTemperature | UnitOfTime
     entity_category: EntityCategory
+    enabled_default: bool
 
-    icon: str
     unit: str
     value: Callable[[Any, DeviceStatus], StateType]
-    icon_map: list[tuple[int, str]]
-    # warn_value: int
-    # warn_icon: str
+    icon_map: dict[int, str]
+
+
+class BinarySensorDescription(TypedDict, total=False):
+    """Binary sensor description class."""
+
+    label: str
+    device_class: BinarySensorDeviceClass
+    entity_category: EntityCategory
+    value: Callable[[Any], bool]
 
 
 class FilterDescription(TypedDict):

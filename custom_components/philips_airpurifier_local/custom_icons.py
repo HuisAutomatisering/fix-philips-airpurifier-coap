@@ -27,7 +27,7 @@ PAP_ENTITY_ICONS: dict[str, dict[str, dict]] = {
     "sensor": {
         "indoor_allergen_index": {"default": "pap:iai"},
         "pm25": {"default": "pap:pm25b"},
-        "gas": {"default": "pap:gas"},
+        "gas_level": {"default": "pap:gas"},
     },
     "switch": {
         "child_lock": {
@@ -67,8 +67,12 @@ PAP_ENTITY_ICONS: dict[str, dict[str, dict]] = {
             },
         },
         "preferred_index": {
-            "state": {"indoor_allergen_index": "pap:iai", "pm25": "pap:pm25b", "gas": "pap:gas"}
+            "state": {
+                "indoor_allergen_index": "pap:iai",
+                "pm25": "pap:pm25b",
+                "gas_level": "pap:gas",
+            }
         },
     },
-    "number": {"oscillaton": {"default": "pap:oscillate"}},
+    "number": {"oscillation": {"default": "pap:oscillate"}},
 }

@@ -6,7 +6,12 @@ from collections.abc import Callable
 import logging
 from typing import Any, cast
 
-from homeassistant.components.sensor import ATTR_STATE_CLASS, SensorEntity, SensorStateClass
+from homeassistant.components.sensor import (
+    ATTR_STATE_CLASS,
+    SensorDeviceClass,
+    SensorEntity,
+    SensorStateClass,
+)
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     ATTR_DEVICE_CLASS,
@@ -16,67 +21,65 @@ from homeassistant.const import (
     UnitOfTime,
 )
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import PlatformNotReady
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.typing import StateType
 
-from .config_entry_data import ConfigEntryData
-from .const import EXTRA_SENSOR_TYPES, FILTER_TYPES, SENSOR_TYPES, FanAttributes, PhilipsApi
+from .config_entry_data import ConfigEntryData, PhilipsConfigEntry
+from .const import ENABLED_DEFAULT, FILTER_TYPES, SENSOR_TYPES, FanAttributes
 from .entity import PhilipsEntity
 from .helpers import safe_int
-from .philips import model_to_class
+from .philips import available_features
 
 _LOGGER = logging.getLogger(__name__)
+
+# the device pushes its status, nothing is polled
+PARALLEL_UPDATES = 0
 
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
-    async_add_entities: Callable[[list[Entity], bool], None],
+    entry: PhilipsConfigEntry,
+    async_add_entities: Callable[[list[Entity]], None],
 ) -> None:
     """Set up platform for sensor."""
+    data = entry.runtime_data
+    model = data.device_information.model
+    no_sensors = available_features(model, "UNAVAILABLE_SENSORS")
+    no_filters = available_features(model, "UNAVAILABLE_FILTERS")
 
-    config_entry_data: ConfigEntryData = entry.runtime_data
-
-    model = config_entry_data.device_information.model
-    status = config_entry_data.latest_status
-
-    model_class = model_to_class.get(model)
-    unavailable_filters = []
-    unavailable_sensors = []
-    extra_sensors = []
-
-    if model_class:
-        for cls in reversed(model_class.__mro__):
-            cls_unavailable_filters = getattr(cls, "UNAVAILABLE_FILTERS", [])
-            unavailable_filters.extend(cls_unavailable_filters)
-            cls_unavailable_sensors = getattr(cls, "UNAVAILABLE_SENSORS", [])
-            unavailable_sensors.extend(cls_unavailable_sensors)
-            cls_extra_sensors = getattr(cls, "EXTRA_SENSORS", [])
-            extra_sensors.extend(cls_extra_sensors)
-
-    sensors = (
-        [
-            PhilipsSensor(hass, entry, config_entry_data, sensor)
-            for sensor in SENSOR_TYPES
-            if sensor in status and sensor not in unavailable_sensors
-        ]
-        + [
-            PhilipsSensor(hass, entry, config_entry_data, sensor)
-            for sensor in EXTRA_SENSOR_TYPES
-            if sensor in status and sensor in extra_sensors
-        ]
-        + [
-            PhilipsFilterSensor(hass, entry, config_entry_data, _filter)
-            for _filter in FILTER_TYPES
-            if _filter in status and _filter not in unavailable_filters
-        ]
-    )
-
-    async_add_entities(sensors, update_before_add=False)
+    entities: list[Entity] = [
+        PhilipsSensor(hass, entry, data, kind)
+        for kind in SENSOR_TYPES
+        if kind in data.latest_status and kind not in no_sensors
+    ]
+    entities += [
+        PhilipsFilterSensor(hass, entry, data, kind)
+        for kind in FILTER_TYPES
+        if kind in data.latest_status and kind not in no_filters
+    ]
+    async_add_entities(entities)
 
 
-class PhilipsSensor(PhilipsEntity, SensorEntity):
+class PhilipsSensorBase(PhilipsEntity, SensorEntity):
+    """Base for the sensors, with an icon that can depend on the level."""
+
+    _icon_map: dict[int, str] | None = None
+
+    @property
+    def icon(self) -> str | None:
+        """Return the icon for the current level, if this sensor has Philips icons for it."""
+        if self._icon_map is None:
+            return super().icon
+
+        value = safe_int(self.native_value)
+        icon = next(iter(self._icon_map.values()))
+        for level_value, level_icon in self._icon_map.items():
+            if value is not None and value >= level_value:
+                icon = level_icon
+        return icon
+
+
+class PhilipsSensor(PhilipsSensorBase):
     """Define a Philips AirPurifier sensor."""
 
     def __init__(
@@ -90,29 +93,18 @@ class PhilipsSensor(PhilipsEntity, SensorEntity):
 
         super().__init__(hass, config, config_entry_data)
 
-        self._model = config_entry_data.device_information.model
-
-        # the sensor could be a normal sensor or an extra sensor
-        if kind in SENSOR_TYPES:
-            self._description = SENSOR_TYPES[kind]
-        else:
-            self._description = EXTRA_SENSOR_TYPES[kind]
-
+        self._description = SENSOR_TYPES[kind]
         self._icon_map = self._description.get(FanAttributes.ICON_MAP)
-        self._norm_icon = (
-            next(iter(self._icon_map.items()))[1] if self._icon_map is not None else None
-        )
         self._attr_state_class = self._description.get(ATTR_STATE_CLASS)
         self._attr_device_class = self._description.get(ATTR_DEVICE_CLASS)
         self._attr_entity_category = self._description.get(CONF_ENTITY_CATEGORY)
-        self._attr_translation_key = self._description.get(FanAttributes.LABEL)
+        self._attr_entity_registry_enabled_default = self._description.get(ENABLED_DEFAULT, True)
+        self._attr_translation_key = self._description[FanAttributes.LABEL]
         self._attr_native_unit_of_measurement = self._description.get(FanAttributes.UNIT)
 
         model = config_entry_data.device_information.model
         device_id = config_entry_data.device_information.device_id
         self._attr_unique_id = f"{model}-{device_id}-{kind.lower()}"
-
-        self._attrs: dict[str, Any] = {}
         self.kind = kind
 
     @property
@@ -132,27 +124,12 @@ class PhilipsSensor(PhilipsEntity, SensorEntity):
             return None
         return cast(StateType, value)
 
-    @property
-    def icon(self) -> str:
-        """Return the icon of the sensor."""
 
-        # if the sensor has an icon map, use it to determine the icon
-        # otherwise the default icon, then the Philips icon, then the icon translation
-        icon = self._norm_icon
-        if not self._icon_map:
-            return icon or self._pap_icon()
-
-        value = safe_int(self.native_value)
-        if value is None:
-            return icon
-        for level_value, level_icon in self._icon_map.items():
-            if value >= level_value:
-                icon = level_icon
-        return icon
-
-
-class PhilipsFilterSensor(PhilipsEntity, SensorEntity):
+class PhilipsFilterSensor(PhilipsSensorBase):
     """Define a Philips AirPurifier filter sensor."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_state_class = SensorStateClass.MEASUREMENT
 
     def __init__(
         self,
@@ -165,67 +142,34 @@ class PhilipsFilterSensor(PhilipsEntity, SensorEntity):
 
         super().__init__(hass, config, config_entry_data)
 
-        self._model = config_entry_data.device_information.model
-
-        self._description = FILTER_TYPES[kind]
-        self._icon_map = self._description.get(FanAttributes.ICON_MAP)
-        self._norm_icon = (
-            next(iter(self._icon_map.items()))[1] if self._icon_map is not None else None
-        )
-        self._attr_entity_category = EntityCategory.DIAGNOSTIC
-        self._attr_state_class = SensorStateClass.MEASUREMENT
-
+        description = FILTER_TYPES[kind]
+        self._icon_map = description[FanAttributes.ICON_MAP]
         self._value_key = kind
-        self._total_key = self._description[FanAttributes.TOTAL]
-        self._type_key = self._description[FanAttributes.TYPE]
-        self._attr_translation_key = self._description.get(FanAttributes.LABEL)
+        self._total_key = description[FanAttributes.TOTAL]
+        self._type_key = description[FanAttributes.TYPE]
+        self._attr_translation_key = description[FanAttributes.LABEL]
 
+        # with a total the sensor shows what is left in percent, otherwise in hours
+        self._has_total = self._total_key in self._device_status
         if self._has_total:
             self._attr_native_unit_of_measurement = PERCENTAGE
         else:
             self._attr_native_unit_of_measurement = UnitOfTime.HOURS
+            self._attr_device_class = SensorDeviceClass.DURATION
 
-        try:
-            device_id = self._device_status[PhilipsApi.DEVICE_ID]
-            self._attr_unique_id = (
-                f"{self._model}-{device_id}-{self._description[FanAttributes.LABEL]}"
-            )
-        except KeyError as e:
-            _LOGGER.exception("Failed retrieving unique_id due to missing key")
-            raise PlatformNotReady from e
-        except TypeError as e:
-            _LOGGER.exception("Failed retrieving unique_id due to type error")
-            raise PlatformNotReady from e
-
-        self._attrs: dict[str, Any] = {}
+        model = config_entry_data.device_information.model
+        device_id = config_entry_data.device_information.device_id
+        self._attr_unique_id = f"{model}-{device_id}-{description[FanAttributes.LABEL]}"
 
     @property
     def native_value(self) -> StateType:
         """Return the native value of the filter sensor."""
-        if self._has_total:
-            return self._percentage
-        return self._time_remaining
+        value = safe_int(self._device_status.get(self._value_key))
+        if not self._has_total or value is None:
+            return value
 
-    @property
-    def extra_state_attributes(self) -> dict[str, Any]:
-        """Return the extra state attributes of the filter sensor."""
-        if self._type_key in self._device_status:
-            self._attrs[FanAttributes.TYPE] = self._device_status[self._type_key]
-        # self._attrs[ATTR_RAW] = self._value
-        if self._has_total:
-            self._attrs[FanAttributes.TOTAL] = self._total
-            self._attrs[FanAttributes.TIME_REMAINING] = self._time_remaining
-        return self._attrs
-
-    @property
-    def _has_total(self) -> bool:
-        return self._total_key in self._device_status
-
-    @property
-    def _percentage(self) -> float | None:
-        value = self._value
-        total = self._total
-        if value is None or not total:
+        total = safe_int(self._device_status.get(self._total_key))
+        if not total:
             return None
         try:
             return round(100.0 * value / total)
@@ -233,34 +177,13 @@ class PhilipsFilterSensor(PhilipsEntity, SensorEntity):
             return None
 
     @property
-    def _time_remaining(self) -> str | None:
-        value = self._value
-        if value is None:
-            return None
-        return str(value)
-
-    @property
-    def _value(self) -> int | None:
-        return safe_int(self._device_status.get(self._value_key))
-
-    @property
-    def _total(self) -> int | None:
-        return safe_int(self._device_status.get(self._total_key))
-
-    @property
-    def icon(self) -> str:
-        """Return the icon of the sensor."""
-
-        # if the sensor has an icon map, use it to determine the icon
-        # otherwise the default icon, then the Philips icon, then the icon translation
-        icon = self._norm_icon
-        if not self._icon_map:
-            return icon or self._pap_icon()
-
-        value = safe_int(self.native_value)
-        if value is None:
-            return icon
-        for level_value, level_icon in self._icon_map.items():
-            if value >= level_value:
-                icon = level_icon
-        return icon
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return the extra state attributes of the filter sensor."""
+        attributes: dict[str, Any] = {}
+        if self._type_key in self._device_status:
+            attributes[FanAttributes.TYPE] = self._device_status[self._type_key]
+        if self._has_total:
+            remaining = safe_int(self._device_status.get(self._value_key))
+            attributes[FanAttributes.TOTAL] = safe_int(self._device_status.get(self._total_key))
+            attributes[FanAttributes.TIME_REMAINING] = None if remaining is None else str(remaining)
+        return attributes

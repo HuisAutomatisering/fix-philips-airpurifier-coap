@@ -10,10 +10,11 @@ from typing import Any
 
 import voluptuous as vol
 
-from homeassistant import config_entries, data_entry_flow, exceptions
-from homeassistant.config_entries import ConfigEntry, ConfigEntryState, ConfigFlowResult
+from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
 from homeassistant.const import CONF_HOST, CONF_NAME
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant
+from homeassistant.data_entry_flow import AbortFlow
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv, device_registry as dr
 from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
 
@@ -30,7 +31,7 @@ CONNECT_TIMEOUT = 30
 CONNECT_LOCKS = f"{DOMAIN}_connect_locks"
 
 
-class CannotConnect(exceptions.HomeAssistantError):
+class CannotConnect(HomeAssistantError):
     """Error to indicate that the device could not be reached."""
 
 
@@ -109,26 +110,16 @@ def resolve_model(status: dict[str, Any]) -> str | None:
     return None
 
 
-class PhilipsAirPurifierConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
+class PhilipsAirPurifierConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle config flow for Philips AirPurifier."""
 
     VERSION = 1
-
-    @staticmethod
-    @callback
-    def async_get_options_flow(
-        config_entry: config_entries.ConfigEntry,
-    ) -> config_entries.OptionsFlow:
-        """Create the options flow."""
-        return OptionsFlowHandler()
+    MINOR_VERSION = 2
 
     def __init__(self) -> None:
         """Initialize."""
-        self._host: str | None = None
-        self._model: str | None = None
-        self._name: str | None = None
-        self._device_id: str | None = None
-        self._status: dict[str, Any] | None = None
+        self._title = ""
+        self._data: dict[str, Any] = {}
 
     async def async_step_dhcp(self, discovery_info: DhcpServiceInfo) -> ConfigFlowResult:
         """Handle a device found by DHCP discovery."""
@@ -138,14 +129,14 @@ class PhilipsAirPurifierConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         # A configured device is recognised without connecting to it: DHCP renewals
         # would otherwise open a second session next to the running integration.
-        self._async_abort_entries_match({CONF_HOST: host})
         mac = dr.format_mac(discovery_info.macaddress)
         registry = dr.async_get(self.hass)
         for entry in self._async_current_entries():
             devices = dr.async_entries_for_config_entry(registry, entry.entry_id)
             if any((dr.CONNECTION_NETWORK_MAC, mac) in device.connections for device in devices):
-                self._async_update_host(entry, host)
-                return self.async_abort(reason="already_configured")
+                await self.async_set_unique_id(entry.unique_id)
+                self._abort_if_unique_id_configured(updates={CONF_HOST: host})
+        self._async_abort_entries_match({CONF_HOST: host})
 
         try:
             status = await async_fetch_status(self.hass, host)
@@ -154,26 +145,8 @@ class PhilipsAirPurifierConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         except CannotConnect:
             return self.async_abort(reason="cannot_connect")
 
-        device_id = status.get(PhilipsApi.DEVICE_ID)
-        if not device_id or not isinstance(device_id, str):
-            return self.async_abort(reason="model_unsupported")
-
-        # use the device ID as unique_id, update the host if we know the device already
-        await self.async_set_unique_id(device_id)
-        self._abort_if_known_device(host)
-
-        model = resolve_model(status)
-        if model is None:
-            return self.async_abort(reason="model_unsupported")
-
-        self._host = host
-        self._model = model
-        self._name = extract_name(status)
-        self._device_id = device_id
-        self._status = status
-
-        self.context["title_placeholders"] = {CONF_NAME: f"{self._model} {self._name}"}
-
+        await self._async_identify(host, status)
+        self.context["title_placeholders"] = {CONF_NAME: self._title}
         return await self.async_step_confirm()
 
     async def async_step_confirm(
@@ -181,141 +154,96 @@ class PhilipsAirPurifierConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Confirm the dhcp discovered device."""
         if user_input is not None:
-            return self.async_create_entry(
-                title=f"{self._model} {self._name}",
-                data={
-                    CONF_HOST: self._host,
-                    CONF_MODEL: self._model,
-                    CONF_NAME: self._name,
-                    CONF_DEVICE_ID: self._device_id,
-                    CONF_STATUS: self._status,
-                },
-            )
+            return self.async_create_entry(title=self._title, data=self._data)
 
         self._set_confirm_only()
         return self.async_show_form(
             step_id="confirm",
-            description_placeholders={"model": str(self._model), "name": str(self._name)},
+            description_placeholders={
+                "model": self._data[CONF_MODEL],
+                "name": self._data[CONF_NAME],
+            },
         )
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Handle a device added manually by the user."""
         errors: dict[str, str] = {}
+        host = ""
 
         if user_input is not None:
             host = user_input[CONF_HOST].strip()
+            # already configured at this address: no need to disturb the device
+            self._async_abort_entries_match({CONF_HOST: host})
+            status = await self._async_try_host(host, errors)
+            if status is not None:
+                await self._async_identify(host, status)
+                return self.async_create_entry(title=self._title, data=self._data)
 
-            if not host_valid(host):
-                errors[CONF_HOST] = "host"
-            else:
-                # already configured at this address: no need to disturb the device
-                self._async_abort_entries_match({CONF_HOST: host})
-                try:
-                    status = await async_fetch_status(self.hass, host)
-                except TimeoutError:
-                    errors[CONF_HOST] = "timeout"
-                except CannotConnect:
-                    errors[CONF_HOST] = "connect"
-                else:
-                    return await self._async_create_from_status(host, status)
+        return self._show_host_form("user", host, errors)
 
-        default_host = user_input.get(CONF_HOST, "") if user_input else ""
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Change the address of a configured device."""
+        entry = self._get_reconfigure_entry()
+        errors: dict[str, str] = {}
+        host = entry.data[CONF_HOST]
+
+        if user_input is not None:
+            host = user_input[CONF_HOST].strip()
+            if host == entry.data[CONF_HOST]:
+                # nothing to test: a second connection would disturb the running one
+                return self.async_update_reload_and_abort(entry)
+            status = await self._async_try_host(host, errors)
+            if status is not None:
+                if status.get(PhilipsApi.DEVICE_ID) == entry.data[CONF_DEVICE_ID]:
+                    return self.async_update_reload_and_abort(entry, data_updates={CONF_HOST: host})
+                _LOGGER.debug("Device at %s is not the configured device", host)
+                errors[CONF_HOST] = "different_device"
+
+        return self._show_host_form("reconfigure", host, errors)
+
+    def _show_host_form(self, step_id: str, host: str, errors: dict[str, str]) -> ConfigFlowResult:
+        """Ask for the address of the device."""
         return self.async_show_form(
-            step_id="user",
-            data_schema=vol.Schema({vol.Required(CONF_HOST, default=default_host): cv.string}),
+            step_id=step_id,
+            data_schema=vol.Schema({vol.Required(CONF_HOST, default=host): cv.string}),
             errors=errors,
         )
 
-    async def _async_create_from_status(
-        self, host: str, status: dict[str, Any]
-    ) -> ConfigFlowResult:
-        """Create the config entry for a device that answered with its status."""
+    async def _async_try_host(self, host: str, errors: dict[str, str]) -> dict[str, Any] | None:
+        """Return the status of the device at an address, or add the problem to errors."""
+        if not host_valid(host):
+            errors[CONF_HOST] = "host"
+            return None
+        try:
+            return await async_fetch_status(self.hass, host)
+        except TimeoutError:
+            errors[CONF_HOST] = "timeout"
+        except CannotConnect:
+            errors[CONF_HOST] = "connect"
+        return None
+
+    async def _async_identify(self, host: str, status: dict[str, Any]) -> None:
+        """Store what is needed for a new entry, or abort for a known or unsupported device."""
         device_id = status.get(PhilipsApi.DEVICE_ID)
         if not device_id or not isinstance(device_id, str):
-            return self.async_abort(reason="model_unsupported")
+            raise AbortFlow("model_unsupported")
 
+        # a known device at a new address: update the address, the entry reloads by itself
         await self.async_set_unique_id(device_id)
-        self._abort_if_known_device(host)
+        self._abort_if_unique_id_configured(updates={CONF_HOST: host})
 
         model = resolve_model(status)
         if model is None:
-            return self.async_abort(reason="model_unsupported")
+            raise AbortFlow("model_unsupported")
 
         name = extract_name(status)
-        return self.async_create_entry(
-            title=f"{extract_model(status)} {name}",
-            data={
-                CONF_HOST: host,
-                CONF_MODEL: model,
-                CONF_NAME: name,
-                CONF_DEVICE_ID: device_id,
-                CONF_STATUS: status,
-            },
-        )
-
-    def _abort_if_known_device(self, host: str) -> None:
-        """Abort if the device (unique id) is configured already, storing its new host.
-
-        Like _abort_if_unique_id_configured, but also updates a host that was
-        changed through the options flow (stored in the entry options).
-        """
-        entry = self.hass.config_entries.async_entry_for_domain_unique_id(DOMAIN, self.unique_id)
-        if entry is None:
-            return
-        if entry.source == config_entries.SOURCE_IGNORE:
-            if self.source == config_entries.SOURCE_USER:
-                return  # the user may still set up a device that was ignored earlier
-            raise data_entry_flow.AbortFlow("already_configured")
-        self._async_update_host(entry, host)
-        raise data_entry_flow.AbortFlow("already_configured")
-
-    @callback
-    def _async_update_host(self, entry: ConfigEntry, host: str) -> None:
-        """Store a new host for a configured device and reload it when needed."""
-        if entry.options.get(CONF_HOST, entry.data.get(CONF_HOST)) == host:
-            return
-        _LOGGER.debug("Updating host of configured device to %s", host)
-        if CONF_HOST in entry.options:
-            # an options change reloads a loaded entry through its update listener
-            self.hass.config_entries.async_update_entry(
-                entry, options={**entry.options, CONF_HOST: host}
-            )
-            return
-        self.hass.config_entries.async_update_entry(entry, data={**entry.data, CONF_HOST: host})
-        if entry.state in (ConfigEntryState.LOADED, ConfigEntryState.SETUP_RETRY):
-            self.hass.config_entries.async_schedule_reload(entry.entry_id)
-
-
-class OptionsFlowHandler(config_entries.OptionsFlow):
-    """Handle options flow for Philips AirPurifier."""
-
-    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Handle options flow to change the device host address."""
-        errors: dict[str, str] = {}
-        current_host = self.config_entry.options.get(CONF_HOST, self.config_entry.data[CONF_HOST])
-
-        if user_input is not None:
-            new_host = user_input[CONF_HOST].strip()
-            if not host_valid(new_host):
-                errors[CONF_HOST] = "host"
-            else:
-                try:
-                    status = await async_fetch_status(self.hass, new_host)
-                except TimeoutError:
-                    errors[CONF_HOST] = "timeout"
-                except CannotConnect:
-                    errors[CONF_HOST] = "connect"
-                else:
-                    expected = self.config_entry.data[CONF_DEVICE_ID]
-                    device_id = status.get(PhilipsApi.DEVICE_ID)
-                    if device_id != expected:
-                        _LOGGER.debug("Device at %s is not the configured device", new_host)
-                        errors[CONF_HOST] = "different_device"
-                    else:
-                        return self.async_create_entry(title="", data={CONF_HOST: new_host})
-
-        return self.async_show_form(
-            step_id="init",
-            data_schema=vol.Schema({vol.Required(CONF_HOST, default=current_host): cv.string}),
-            errors=errors,
-        )
+        self._title = f"{extract_model(status)} {name}"
+        self._data = {
+            CONF_HOST: host,
+            CONF_MODEL: model,
+            CONF_NAME: name,
+            CONF_DEVICE_ID: device_id,
+            CONF_STATUS: status,
+        }

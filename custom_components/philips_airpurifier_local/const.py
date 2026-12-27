@@ -5,6 +5,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import ClassVar
 
+from homeassistant.components.binary_sensor import BinarySensorDeviceClass
 from homeassistant.components.climate.const import HVACAction
 from homeassistant.components.number import NumberDeviceClass
 from homeassistant.components.sensor import ATTR_STATE_CLASS, SensorDeviceClass, SensorStateClass
@@ -31,6 +32,7 @@ except ImportError:
     )
 
 from .model import (
+    BinarySensorDescription,
     FilterDescription,
     HeaterDescription,
     HumidifierDescription,
@@ -112,6 +114,8 @@ SWITCH_MEDIUM = "medium"
 SWITCH_AUTO = "auto"
 OPTIONS = "options"
 DIMMABLE = "dimmable"
+# description key: False for entities that few people need
+ENABLED_DEFAULT = "enabled_default"
 
 
 class FanModel(StrEnum):
@@ -570,7 +574,7 @@ class PhilipsApi:
         0: HeatingAction.FAN,
     }
     TIMER_MAP: ClassVar = {
-        0: "Off",
+        0: "off",
         1: "30min",
         2: "1h",
         3: "2h",
@@ -586,7 +590,7 @@ class PhilipsApi:
         13: "12h",
     }
     TIMER2_MAP: ClassVar = {
-        0: "Off",
+        0: "off",
         2: "1h",
         3: "2h",
         4: "3h",
@@ -678,22 +682,12 @@ SENSOR_TYPES: dict[str, SensorDescription] = {
     },
     PhilipsApi.TEMPERATURE: {
         ATTR_DEVICE_CLASS: SensorDeviceClass.TEMPERATURE,
-        FanAttributes.ICON_MAP: {
-            0: "mdi:thermometer-low",
-            17: "mdi:thermometer",
-            23: "mdi:thermometer-high",
-        },
         FanAttributes.LABEL: ATTR_TEMPERATURE,
         ATTR_STATE_CLASS: SensorStateClass.MEASUREMENT,
         FanAttributes.UNIT: UnitOfTemperature.CELSIUS,
     },
     PhilipsApi.NEW2_TEMPERATURE: {
         ATTR_DEVICE_CLASS: SensorDeviceClass.TEMPERATURE,
-        FanAttributes.ICON_MAP: {
-            0: "mdi:thermometer-low",
-            17: "mdi:thermometer",
-            23: "mdi:thermometer-high",
-        },
         FanAttributes.LABEL: ATTR_TEMPERATURE,
         FanAttributes.VALUE: lambda value, _: value / 10,
         ATTR_STATE_CLASS: SensorStateClass.MEASUREMENT,
@@ -724,15 +718,9 @@ SENSOR_TYPES: dict[str, SensorDescription] = {
         CONF_ENTITY_CATEGORY: EntityCategory.DIAGNOSTIC,
     },
     PhilipsApi.RSSI: {
-        FanAttributes.ICON_MAP: {
-            -150: "mdi:wifi-strength-off-outline",
-            -90: "mdi:wifi-strength-outline",
-            -80: "mdi:wifi-strength-1",
-            -70: "mdi:wifi-strength-2",
-            -67: "mdi:wifi-strength-3",
-            -30: "mdi:wifi-strength-4",
-        },
         FanAttributes.LABEL: FanAttributes.RSSI,
+        # changes all the time and only matters when the Wi-Fi is bad
+        ENABLED_DEFAULT: False,
         ATTR_STATE_CLASS: SensorStateClass.MEASUREMENT,
         ATTR_DEVICE_CLASS: SensorDeviceClass.SIGNAL_STRENGTH,
         FanAttributes.UNIT: SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
@@ -749,21 +737,19 @@ SENSOR_TYPES: dict[str, SensorDescription] = {
 }
 
 
-EXTRA_SENSOR_TYPES: dict[str, SensorDescription] = {}
-
-BINARY_SENSOR_TYPES: dict[str, SensorDescription] = {
+BINARY_SENSOR_TYPES: dict[str, BinarySensorDescription] = {
     # binary device sensors
     PhilipsApi.ERROR_CODE: {
         # test for out of water error, which is in bit 9 of the error number
         FanAttributes.LABEL: FanAttributes.WATER_TANK,
-        ATTR_DEVICE_CLASS: SensorDeviceClass.MOISTURE,
+        ATTR_DEVICE_CLASS: BinarySensorDeviceClass.MOISTURE,
         FanAttributes.VALUE: lambda value: not value & (1 << 8),
         CONF_ENTITY_CATEGORY: EntityCategory.DIAGNOSTIC,
     },
     PhilipsApi.NEW2_ERROR_CODE: {
         # test for out of water error, which is in bit 9 of the error number
         FanAttributes.LABEL: FanAttributes.WATER_TANK,
-        ATTR_DEVICE_CLASS: SensorDeviceClass.MOISTURE,
+        ATTR_DEVICE_CLASS: BinarySensorDeviceClass.MOISTURE,
         FanAttributes.VALUE: lambda value: not value & (1 << 8),
         CONF_ENTITY_CATEGORY: EntityCategory.DIAGNOSTIC,
     },
@@ -863,6 +849,7 @@ SWITCH_TYPES: dict[str, SwitchDescription] = {
     },
     PhilipsApi.NEW2_STANDBY_SENSORS: {
         FanAttributes.LABEL: FanAttributes.STANDBY_SENSORS,
+        CONF_ENTITY_CATEGORY: EntityCategory.CONFIG,
         SWITCH_ON: 1,
         SWITCH_OFF: 0,
     },

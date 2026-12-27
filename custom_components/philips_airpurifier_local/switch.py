@@ -3,100 +3,71 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-import logging
 from typing import Any
 
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import ATTR_DEVICE_CLASS, CONF_ENTITY_CATEGORY
+from homeassistant.const import CONF_ENTITY_CATEGORY
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import Entity
 
-from .config_entry_data import ConfigEntryData
+from .config_entry_data import ConfigEntryData, PhilipsConfigEntry
 from .const import SWITCH_OFF, SWITCH_ON, SWITCH_TYPES, FanAttributes
 from .entity import PhilipsEntity
-from .philips import model_to_class
+from .philips import available_features
 
-_LOGGER = logging.getLogger(__name__)
+# the coordinator sends one command at a time to each device
+PARALLEL_UPDATES = 0
 
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
-    async_add_entities: Callable[[list[Entity], bool], None],
+    entry: PhilipsConfigEntry,
+    async_add_entities: Callable[[list[Entity]], None],
 ) -> None:
     """Set up platform for switch."""
-
-    config_entry_data: ConfigEntryData = entry.runtime_data
-
-    model = config_entry_data.device_information.model
-
-    model_class = model_to_class.get(model)
-    if model_class:
-        available_switches = []
-
-        for cls in reversed(model_class.__mro__):
-            cls_available_switches = getattr(cls, "AVAILABLE_SWITCHES", [])
-            available_switches.extend(cls_available_switches)
-
-        switches = [
-            PhilipsSwitch(hass, entry, config_entry_data, switch)
-            for switch in SWITCH_TYPES
-            if switch in available_switches
-        ]
-
-        async_add_entities(switches, update_before_add=False)
-
-    else:
-        _LOGGER.error("Unsupported model: %s", model)
-        return
+    data = entry.runtime_data
+    available = available_features(data.device_information.model, "AVAILABLE_SWITCHES")
+    async_add_entities(
+        [PhilipsSwitch(hass, entry, data, kind) for kind in SWITCH_TYPES if kind in available]
+    )
 
 
 class PhilipsSwitch(PhilipsEntity, SwitchEntity):
     """Define a Philips AirPurifier switch."""
-
-    _attr_is_on: bool | None = False
 
     def __init__(
         self,
         hass: HomeAssistant,
         config: ConfigEntry,
         config_entry_data: ConfigEntryData,
-        switch: str,
+        kind: str,
     ) -> None:
         """Initialize the switch."""
 
         super().__init__(hass, config, config_entry_data)
 
-        self._model = config_entry_data.device_information.model
-
-        self._description = SWITCH_TYPES[switch]
-        self._on = self._description.get(SWITCH_ON)
-        self._off = self._description.get(SWITCH_OFF)
-        self._attr_device_class = self._description.get(ATTR_DEVICE_CLASS)
-        self._attr_translation_key = self._description.get(FanAttributes.LABEL)
-        self._attr_entity_category = self._description.get(CONF_ENTITY_CATEGORY)
+        description = SWITCH_TYPES[kind]
+        self._on = description[SWITCH_ON]
+        self._off = description[SWITCH_OFF]
+        self._attr_translation_key = description[FanAttributes.LABEL]
+        self._attr_entity_category = description.get(CONF_ENTITY_CATEGORY)
 
         model = config_entry_data.device_information.model
         device_id = config_entry_data.device_information.device_id
-        self._attr_unique_id = f"{model}-{device_id}-{switch.lower()}"
-
-        self._attrs: dict[str, Any] = {}
-        self.kind = switch
+        self._attr_unique_id = f"{model}-{device_id}-{kind.lower()}"
+        self.kind = kind
 
     @property
-    def is_on(self) -> bool:
+    def is_on(self) -> bool | None:
         """Return if switch is on."""
-        return self._device_status.get(self.kind) != self._off
+        value = self._device_status.get(self.kind)
+        return None if value is None else value != self._off
 
-    async def async_turn_on(self, **kwargs) -> None:
+    async def async_turn_on(self, **kwargs: Any) -> None:
         """Switch the switch on."""
-        await self.coordinator.async_set_control_value(self.kind, self._on)
-        self._device_status[self.kind] = self._on
-        self._handle_coordinator_update()
+        await self._async_send({self.kind: self._on})
 
-    async def async_turn_off(self, **kwargs) -> None:
+    async def async_turn_off(self, **kwargs: Any) -> None:
         """Switch the switch off."""
-        await self.coordinator.async_set_control_value(self.kind, self._off)
-        self._device_status[self.kind] = self._off
-        self._handle_coordinator_update()
+        await self._async_send({self.kind: self._off})

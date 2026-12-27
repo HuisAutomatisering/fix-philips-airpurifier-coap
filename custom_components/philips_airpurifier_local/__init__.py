@@ -12,8 +12,8 @@ from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.const import CONF_HOST, CONF_NAME, EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import Event, HomeAssistant
-from homeassistant.exceptions import ConfigEntryNotReady
-from homeassistant.helpers import config_validation as cv
+from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
+from homeassistant.helpers import config_validation as cv, device_registry as dr
 from homeassistant.helpers.http import HomeAssistantView
 
 from .coap_client import CoAPClient
@@ -29,10 +29,12 @@ from .const import (
     LOADER_PATH,
     LOADER_URL,
     PAP,
+    PhilipsApi,
 )
 from .coordinator import Coordinator
 from .helpers import coap_host, mac_from_arp_table
 from .model import DeviceInformation
+from .philips import model_to_class
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -125,34 +127,79 @@ async def async_get_mac_address_from_host(hass: HomeAssistant, host: str) -> str
     return mac_from_arp_table(table, addresses)
 
 
+async def _async_complete_device_info(hass: HomeAssistant, entry: PhilipsConfigEntry) -> None:
+    """Update what is only known once the device answers: its MAC address and version."""
+    coordinator = entry.runtime_data.coordinator
+    device = entry.runtime_data.device_information
+    await coordinator.first_status.wait()
+
+    mac = device.mac or await async_get_mac_address_from_host(hass, device.host)
+    version = coordinator.status.get(PhilipsApi.WIFI_VERSION)
+    dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, device.device_id)},
+        connections={(dr.CONNECTION_NETWORK_MAC, mac)} if mac else set(),
+        sw_version=str(version) if version else None,
+    )
+
+
+async def async_migrate_entry(hass: HomeAssistant, entry: PhilipsConfigEntry) -> bool:
+    """Migrate an old config entry."""
+    if entry.version > 1:
+        # made by a newer, incompatible version
+        return False
+
+    if entry.minor_version < 2:
+        # the address used to be an option; now it is changed with Reconfigure
+        data = {**entry.data}
+        options = {**entry.options}
+        if host := options.pop(CONF_HOST, None):
+            data[CONF_HOST] = host
+        hass.config_entries.async_update_entry(entry, data=data, options=options, minor_version=2)
+
+    return True
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: PhilipsConfigEntry) -> bool:
     """Set up the Philips AirPurifier integration."""
 
-    host = entry.options.get(CONF_HOST, entry.data[CONF_HOST])
+    host = entry.data[CONF_HOST]
     model = entry.data[CONF_MODEL]
-    name = entry.data[CONF_NAME]
-    device_id = entry.data[CONF_DEVICE_ID]
+    status = entry.data.get(CONF_STATUS)
 
     _LOGGER.debug("async_setup_entry called for host %s", host)
 
+    if model not in model_to_class:
+        raise ConfigEntryError(
+            translation_domain=DOMAIN,
+            translation_key="model_unsupported",
+            translation_placeholders={"model": model},
+        )
+
+    client: CoAPClient | None = None
+    connect_error: Exception | None = None
     try:
         client = await asyncio.wait_for(CoAPClient.create(coap_host(host)), timeout=25)
         _LOGGER.debug("got a valid client for host %s", host)
 
     except Exception as ex:
-        # Home Assistant itself logs that the entry is retried; keep the details at debug
         _LOGGER.debug("Failed to connect to host %s: %s", host, ex)
-        raise ConfigEntryNotReady(f"Cannot connect to {host}: {ex}") from ex
+        if status is None:
+            # an old entry without a stored status: unknown which entities it needs
+            raise ConfigEntryNotReady(
+                translation_domain=DOMAIN,
+                translation_key="cannot_connect",
+                translation_placeholders={"host": host},
+            ) from ex
+        connect_error = ex
 
-    mac = await async_get_mac_address_from_host(hass, host)
-    device_information = DeviceInformation(
-        host=host, mac=mac, model=model, name=name, device_id=device_id
-    )
+    coordinator = Coordinator(hass, entry, client, coap_host(host), status)
+    if connect_error is not None:
+        # an unplugged purifier is unavailable, not a failed setup: keep trying
+        coordinator.connection_lost(str(connect_error) or type(connect_error).__name__)
 
-    # check if we have status data, it will be missing in old entries
-    if CONF_STATUS not in entry.data:
-        _LOGGER.warning("No status data found for model %s, trying to fetch it", model)
-        coordinator = Coordinator(hass, client, coap_host(host), None)
+    if status is None:
+        _LOGGER.debug("No status data stored for model %s, fetching it", model)
         try:
             await coordinator.async_first_refresh()
         except ConfigEntryNotReady:
@@ -160,22 +207,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: PhilipsConfigEntry) -> b
             await coordinator.shutdown()
             raise
         status = coordinator.status
-
-        # update the entry with the status data
-        new_data = {**entry.data}
-        new_data[CONF_STATUS] = status
-        hass.config_entries.async_update_entry(entry, data=new_data)
-
-    else:
-        status = entry.data[CONF_STATUS]
-        coordinator = Coordinator(hass, client, coap_host(host), status)
+        hass.config_entries.async_update_entry(entry, data={**entry.data, CONF_STATUS: status})
 
     # store the runtime data on the config entry
     entry.runtime_data = ConfigEntryData(
-        device_information=device_information,
+        device_information=DeviceInformation(
+            host=host,
+            mac=await async_get_mac_address_from_host(hass, host),
+            model=model,
+            name=entry.data[CONF_NAME],
+            device_id=entry.data[CONF_DEVICE_ID],
+        ),
         coordinator=coordinator,
         latest_status=status,
-        client=client,
     )
 
     # Home Assistant does not unload config entries when it stops, so close the
@@ -187,14 +231,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: PhilipsConfigEntry) -> b
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
-    entry.async_on_unload(entry.add_update_listener(_async_update_listener))
+    entry.async_create_background_task(
+        hass, _async_complete_device_info(hass, entry), f"{DOMAIN} device info"
+    )
 
     return True
-
-
-async def _async_update_listener(hass: HomeAssistant, entry: PhilipsConfigEntry) -> None:
-    """Reload the config entry when options change."""
-    await hass.config_entries.async_reload(entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: PhilipsConfigEntry) -> bool:

@@ -5,9 +5,10 @@
     "abort": {
       "already_configured": "Apparaat is al geconfigureerd",
       "model_unsupported": "Model wordt niet ondersteund",
-      "timeout": "Het apparaat antwoordt niet. Haal de stekker er een minuut uit, doe hem er weer in en wacht tot het apparaat terug is op je wifi. Probeer het dan nog een keer.",
+      "timeout": "Het apparaat antwoordt niet. Sommige apparaten antwoorden alleen als er iets verandert: probeer het opnieuw en zet het apparaat uit en aan terwijl je wacht. Helpt dat niet, haal dan de stekker een minuut uit het stopcontact, doe hem er weer in en wacht tot het apparaat terug is op je wifi.",
       "cannot_connect": "Kan geen verbinding maken met het apparaat",
-      "already_in_progress": "Dit apparaat wordt al ingesteld"
+      "already_in_progress": "Dit apparaat wordt al ingesteld",
+      "reconfigure_successful": "Het adres is gewijzigd"
     },
     "step": {
       "user": {
@@ -21,18 +22,9 @@
       },
       "confirm": {
         "description": "Wil je {model} {name} instellen?"
-      }
-    },
-    "error": {
-      "host": "Ongeldige hostnaam of ongeldig IP-adres",
-      "connect": "Kan geen verbinding maken met het apparaat",
-      "timeout": "Het apparaat antwoordt niet. Haal de stekker er een minuut uit, doe hem er weer in en wacht tot het apparaat terug is op je wifi. Probeer het dan nog een keer."
-    }
-  },
-  "options": {
-    "step": {
-      "init": {
-        "title": "Philips luchtreiniger opnieuw configureren",
+      },
+      "reconfigure": {
+        "title": "Adres van het Philips-apparaat wijzigen",
         "data": {
           "host": "Hostnaam of IP-adres van apparaat"
         },
@@ -44,7 +36,7 @@
     "error": {
       "host": "Ongeldige hostnaam of ongeldig IP-adres",
       "connect": "Kan geen verbinding maken met het apparaat",
-      "timeout": "Het apparaat antwoordt niet. Haal de stekker er een minuut uit, doe hem er weer in en wacht tot het apparaat terug is op je wifi. Probeer het dan nog een keer.",
+      "timeout": "Het apparaat antwoordt niet. Sommige apparaten antwoorden alleen als er iets verandert: probeer het opnieuw en zet het apparaat uit en aan terwijl je wacht. Helpt dat niet, haal dan de stekker een minuut uit het stopcontact, doe hem er weer in en wacht tot het apparaat terug is op je wifi.",
       "different_device": "Het apparaat op dit adres is niet hetzelfde als het geconfigureerde apparaat"
     }
   },
@@ -148,7 +140,7 @@
       "pm25": {
         "name": "PM2.5"
       },
-      "gas": {
+      "gas_level": {
         "name": "Gas"
       },
       "total_volatile_organic_compounds": {
@@ -207,7 +199,14 @@
     },
     "light": {
       "display_backlight": {
-        "name": "Achtergrondverlichting weergeven"
+        "name": "Achtergrondverlichting weergeven",
+        "state_attributes": {
+          "effect": {
+            "state": {
+              "auto": "Automatisch"
+            }
+          }
+        }
       },
       "light_brightness": {
         "name": "Verlichting helderheid"
@@ -248,24 +247,100 @@
         "state": {
           "indoor_allergen_index": "Binnen allergie-index",
           "pm25": "PM2.5",
-          "gas": "Gas"
+          "gas_level": "Gas"
         }
       },
       "timer": {
         "name": "Timer",
         "state": {
           "off": "Uit",
-          "on": "Aan"
+          "30min": "30 minuten",
+          "1h": "1 uur",
+          "2h": "2 uur",
+          "3h": "3 uur",
+          "4h": "4 uur",
+          "5h": "5 uur",
+          "6h": "6 uur",
+          "7h": "7 uur",
+          "8h": "8 uur",
+          "9h": "9 uur",
+          "10h": "10 uur",
+          "11h": "11 uur",
+          "12h": "12 uur"
         }
       }
     },
     "number": {
-      "oscillaton": {
+      "oscillation": {
         "name": "Oscillatie"
       },
-      "target_temp": {
+      "target_temperature": {
         "name": "Doeltemperatuur"
       }
+    },
+    "climate": {
+      "pap": {
+        "name": "Ventilatorkachel",
+        "state": {
+          "off": "Uit",
+          "auto": "Auto",
+          "fan_only": "Ventilatie",
+          "heat": "Verwarmen"
+        },
+        "state_attributes": {
+          "preset_mode": {
+            "name": "Voorinstelling modus",
+            "state": {
+              "auto": "Auto",
+              "auto_plus": "Auto+",
+              "high": "Hoog",
+              "medium": "Gemiddeld",
+              "low": "Laag",
+              "ventilation": "Ventilatie"
+            }
+          },
+          "swing_mode": {
+            "name": "Zwenkmodus",
+            "state": {
+              "on": "Aan",
+              "off": "Uit"
+            }
+          },
+          "current_temperature": {
+            "name": "Huidige temperatuur"
+          }
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "cannot_connect": {
+      "message": "Kan geen verbinding maken met het Philips-apparaat op {host}."
+    },
+    "model_unsupported": {
+      "message": "Model {model} wordt niet ondersteund door deze versie van de integratie."
+    },
+    "command_timeout": {
+      "message": "{name} antwoordde niet binnen {seconds} seconden."
+    },
+    "command_failed": {
+      "message": "Het versturen van de opdracht naar {name} is mislukt: {error}"
+    },
+    "command_refused": {
+      "message": "{name} heeft de opdracht niet geaccepteerd."
+    },
+    "invalid_mode": {
+      "message": "{mode} is geen modus van deze luchtbevochtiger. Kies een van deze modi: {modes}."
+    }
+  },
+  "issues": {
+    "no_status": {
+      "title": "{name} stuurt geen status",
+      "description": "{name} antwoordt op {host}, maar heeft al lang geen status meer gestuurd. Tot dat gebeurt, zijn de waarden in Home Assistant onbekend.\n\nVeel Philips-apparaten sturen hun status alleen als er iets verandert. Bedien het apparaat dus eerst, bijvoorbeeld door het uit en weer aan te zetten, in Home Assistant of op het apparaat zelf.\n\nVerandert er niets in Home Assistant? Dan hangt het apparaat: haal de stekker een minuut uit het stopcontact, doe hem er weer in en wacht tot het apparaat terug is op je wifi. Deze melding verdwijnt vanzelf zodra de status binnenkomt."
+    },
+    "wrong_device": {
+      "title": "Een ander apparaat gebruikt het adres van {name}",
+      "description": "Het Philips-apparaat dat antwoordt op {host} is niet {name}. Waarschijnlijk heeft je router dit adres aan een ander apparaat gegeven. Om te voorkomen dat je het verkeerde apparaat bedient, is {name} tijdelijk niet beschikbaar.\n\nZoek het huidige adres van {name} op in je router. Ga dan naar **Instellingen** > **Apparaten en diensten** > **Philips AirPurifier Local**, open het menu (drie puntjes) van {name} en kies **Opnieuw configureren**.\n\nTip: een vast IP-adres (DHCP-reservering in je router) voorkomt dit."
     }
   }
 }

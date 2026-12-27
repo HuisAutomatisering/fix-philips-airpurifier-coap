@@ -3,65 +3,47 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-import logging
 from typing import Any
 
 from homeassistant.components.humidifier import HumidifierDeviceClass, HumidifierEntity
 from homeassistant.components.humidifier.const import HumidifierAction, HumidifierEntityFeature
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity import Entity
 
-from .config_entry_data import ConfigEntryData
-from .const import HUMIDIFIER_TYPES, FanAttributes, FanFunction
+from .config_entry_data import ConfigEntryData, PhilipsConfigEntry
+from .const import DOMAIN, HUMIDIFIER_TYPES, FanAttributes, FanFunction
 from .helpers import safe_int
-from .philips import PhilipsGenericControlBase, model_to_class
+from .philips import PhilipsGenericControlBase, available_features, available_patterns
 
-_LOGGER = logging.getLogger(__name__)
+# the coordinator sends one command at a time to each device
+PARALLEL_UPDATES = 0
 
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
-    async_add_entities: Callable[[list[Entity], bool], None],
+    entry: PhilipsConfigEntry,
+    async_add_entities: Callable[[list[Entity]], None],
 ) -> None:
     """Set up the humidifier platform."""
-
-    config_entry_data: ConfigEntryData = entry.runtime_data
-
-    model = config_entry_data.device_information.model
-
-    model_class = model_to_class.get(model)
-    if model_class:
-        available_humidifiers = []
-        available_preset_modes = {}
-
-        for cls in reversed(model_class.__mro__):
-            # Get the available humidifiers from the base classes
-            cls_available_humidifiers = getattr(cls, "AVAILABLE_HUMIDIFIERS", [])
-            available_humidifiers.extend(cls_available_humidifiers)
-
-            # Get the available preset modes from the base classes
-            cls_available_preset_modes = getattr(cls, "AVAILABLE_PRESET_MODES", [])
-            available_preset_modes.update(cls_available_preset_modes)
-
-        humidifiers = [
-            PhilipsHumidifier(hass, entry, config_entry_data, humidifier, available_preset_modes)
-            for humidifier in HUMIDIFIER_TYPES
-            if humidifier in available_humidifiers
+    data = entry.runtime_data
+    model = data.device_information.model
+    available = available_features(model, "AVAILABLE_HUMIDIFIERS")
+    presets = available_patterns(model, "AVAILABLE_PRESET_MODES")
+    async_add_entities(
+        [
+            PhilipsHumidifier(hass, entry, data, kind, presets)
+            for kind in HUMIDIFIER_TYPES
+            if kind in available
         ]
-
-        async_add_entities(humidifiers, update_before_add=False)
-
-    else:
-        _LOGGER.error("Unsupported model: %s", model)
-        return
+    )
 
 
 class PhilipsHumidifier(PhilipsGenericControlBase, HumidifierEntity):
     """Define a Philips AirPurifier humidifier."""
 
-    _attr_is_on: bool | None = False
+    _attr_device_class = HumidifierDeviceClass.HUMIDIFIER
 
     def __init__(
         self,
@@ -69,20 +51,17 @@ class PhilipsHumidifier(PhilipsGenericControlBase, HumidifierEntity):
         config: ConfigEntry,
         config_entry_data: ConfigEntryData,
         humidifier: str,
-        available_preset_modes: list[str],
+        available_preset_modes: dict[str, dict[str, Any]],
     ) -> None:
-        """Initialize the select."""
+        """Initialize the humidifier."""
 
         super().__init__(hass, config, config_entry_data)
 
-        self._model = config_entry_data.device_information.model
-        latest_status = config_entry_data.latest_status
-
         self._description = HUMIDIFIER_TYPES[humidifier]
-        self._attr_device_class = HumidifierDeviceClass.HUMIDIFIER
 
+        model = config_entry_data.device_information.model
         device_id = config_entry_data.device_information.device_id
-        self._attr_unique_id = f"{self._model}-{device_id}-{humidifier.lower()}"
+        self._attr_unique_id = f"{model}-{device_id}-{humidifier.lower()}"
 
         self._available_preset_modes = available_preset_modes
 
@@ -93,26 +72,26 @@ class PhilipsHumidifier(PhilipsGenericControlBase, HumidifierEntity):
 
         self._attr_min_humidity = self._description[FanAttributes.MIN_HUMIDITY]
         self._attr_max_humidity = self._description[FanAttributes.MAX_HUMIDITY]
-        self._attr_target_humidity = latest_status.get(self._humidity_target_key)
-        self._attr_current_humidity = latest_status.get(self._description[FanAttributes.HUMIDITY])
 
         # 2-in-1 devices have a switch to select humidification vs purification
         if self._switch:
             self._attr_supported_features = HumidifierEntityFeature.MODES
-            self._attr_available_modes = {
+            self._attr_available_modes = [
                 FanFunction.PURIFICATION,
                 FanFunction.PURIFICATION_HUMIDIFICATION,
-            }
+            ]
 
         # pure humidification devices are identified by the function being the power and have the fan modes as modes
         elif self._function_key == self._power_key:
             self._attr_supported_features = HumidifierEntityFeature.MODES
-            self._attr_available_modes = list(self._available_preset_modes.keys())
+            self._attr_available_modes = list(self._available_preset_modes)
 
     @property
-    def action(self) -> str:
+    def action(self) -> str | None:
         """Return the current action."""
         function_status = self._device_status.get(self._function_key)
+        if function_status is None:
+            return None
 
         if function_status == self._description[FanAttributes.HUMIDIFYING]:
             return HumidifierAction.HUMIDIFYING
@@ -136,6 +115,8 @@ class PhilipsHumidifier(PhilipsGenericControlBase, HumidifierEntity):
         #  first we treat 2-in-1 devices
         if self._switch:
             function_status = self._device_status.get(self._function_key)
+            if function_status is None:
+                return None
             if function_status == self._description[FanAttributes.HUMIDIFYING]:
                 return FanFunction.PURIFICATION_HUMIDIFICATION
             return FanFunction.PURIFICATION
@@ -155,74 +136,56 @@ class PhilipsHumidifier(PhilipsGenericControlBase, HumidifierEntity):
 
     async def async_set_mode(self, mode: str) -> None:
         """Set the mode of the humidifier."""
+        # unlike for fans, Home Assistant does not check the mode itself
         if mode not in self._attr_available_modes:
-            return
-
-        # first we treat the 2-in-1 devices
-        if self._switch:
-            if mode == FanAttributes.PURIFICATION:
-                function_value = self._description[FanAttributes.IDLE]
-            else:
-                function_value = self._description[FanAttributes.HUMIDIFYING]
-
-            await self.coordinator.async_set_control_values(
-                data={
-                    self._power_key: self._description[FanAttributes.ON],
-                    self._function_key: function_value,
-                }
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="invalid_mode",
+                translation_placeholders={
+                    "mode": mode,
+                    "modes": ", ".join(self._attr_available_modes),
+                },
             )
-            self._device_status[self._power_key] = self._description[FanAttributes.ON]
-            self._device_status[self._function_key] = function_value
-            self._handle_coordinator_update()
 
-        # then we treat pure humidification devices
-        elif self._function_key == self._power_key:
-            status_pattern = self._available_preset_modes.get(mode)
-            await self.coordinator.async_set_control_values(status_pattern)
-            self._device_status.update(status_pattern)
-            self._handle_coordinator_update()
+        if self._switch:
+            # first we treat the 2-in-1 devices
+            humidify = mode == FanFunction.PURIFICATION_HUMIDIFICATION
+            values = {
+                self._power_key: self._description[FanAttributes.ON],
+                self._function_key: self._description[
+                    FanAttributes.HUMIDIFYING if humidify else FanAttributes.IDLE
+                ],
+            }
+        else:
+            # then we treat pure humidification devices
+            values = self._available_preset_modes[mode]
+        await self._async_send(values)
 
     @property
     def is_on(self) -> bool | None:
         """Return the device state independent of the humidifier function."""
-        return self._device_status.get(self._power_key) != self._description[FanAttributes.OFF]
+        value = self._device_status.get(self._power_key)
+        return None if value is None else value != self._description[FanAttributes.OFF]
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn on the device."""
-        await self.coordinator.async_set_control_values(
-            data={
-                self._power_key: self._description[FanAttributes.ON],
-            }
-        )
-        self._device_status[self._power_key] = self._description[FanAttributes.ON]
-        self._handle_coordinator_update()
+        await self._async_send({self._power_key: self._description[FanAttributes.ON]})
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off the device."""
-        await self.coordinator.async_set_control_values(
-            data={
-                self._power_key: self._description[FanAttributes.OFF],
-            }
-        )
-        self._device_status[self._power_key] = self._description[FanAttributes.OFF]
-        self._handle_coordinator_update()
+        await self._async_send({self._power_key: self._description[FanAttributes.OFF]})
 
-    async def async_set_humidity(self, humidity: str) -> None:
-        """Select target humdity."""
+    async def async_set_humidity(self, humidity: int) -> None:
+        """Select target humidity."""
         step = self._description[FanAttributes.STEP]
-        humidity = int(humidity)
 
         # if the plus/minus button is pressed, the target humidity is increased/decreased by 1
         # but we use the step to increase/decrease the humidity
         current_target = self.target_humidity
-        if humidity == int(current_target) + 1:
-            humidity = int(current_target) + step
-        elif humidity == int(current_target) - 1:
-            humidity = int(current_target) - step
+        if current_target is not None and abs(humidity - current_target) == 1:
+            humidity = current_target + (humidity - current_target) * step
 
         # now let's make sure we're on the steps and inside the boundaries
         target = round(humidity / step) * step
         target = max(self._attr_min_humidity, min(target, self._attr_max_humidity))
-        await self.coordinator.async_set_control_value(self._humidity_target_key, target)
-        self._device_status[self._humidity_target_key] = humidity
-        self._handle_coordinator_update()
+        await self._async_send({self._humidity_target_key: target})

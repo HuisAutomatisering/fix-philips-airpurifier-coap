@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import logging
-from typing import Any, cast
 
 from homeassistant.components.binary_sensor import BinarySensorEntity
 from homeassistant.config_entries import ConfigEntry
@@ -12,41 +11,32 @@ from homeassistant.const import ATTR_DEVICE_CLASS, CONF_ENTITY_CATEGORY
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import Entity
 
-from .config_entry_data import ConfigEntryData
+from .config_entry_data import ConfigEntryData, PhilipsConfigEntry
 from .const import BINARY_SENSOR_TYPES, FanAttributes
 from .entity import PhilipsEntity
-from .philips import model_to_class
+from .philips import available_features
 
 _LOGGER = logging.getLogger(__name__)
+
+# the device pushes its status, nothing is polled
+PARALLEL_UPDATES = 0
 
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
-    async_add_entities: Callable[[list[Entity], bool], None],
+    entry: PhilipsConfigEntry,
+    async_add_entities: Callable[[list[Entity]], None],
 ) -> None:
     """Set up platform for binary_sensor."""
-
-    config_entry_data: ConfigEntryData = entry.runtime_data
-
-    model = config_entry_data.device_information.model
-    status = config_entry_data.latest_status
-
-    model_class = model_to_class.get(model)
-    available_binary_sensors = []
-
-    if model_class:
-        for cls in reversed(model_class.__mro__):
-            cls_available_binary_sensors = getattr(cls, "AVAILABLE_BINARY_SENSORS", [])
-            available_binary_sensors.extend(cls_available_binary_sensors)
-
-    binary_sensors = [
-        PhilipsBinarySensor(hass, entry, config_entry_data, binary_sensor)
-        for binary_sensor in BINARY_SENSOR_TYPES
-        if binary_sensor in status and binary_sensor in available_binary_sensors
-    ]
-
-    async_add_entities(binary_sensors, update_before_add=False)
+    data = entry.runtime_data
+    available = available_features(data.device_information.model, "AVAILABLE_BINARY_SENSORS")
+    async_add_entities(
+        [
+            PhilipsBinarySensor(hass, entry, data, kind)
+            for kind in BINARY_SENSOR_TYPES
+            if kind in data.latest_status and kind in available
+        ]
+    )
 
 
 class PhilipsBinarySensor(PhilipsEntity, BinarySensorEntity):
@@ -63,18 +53,15 @@ class PhilipsBinarySensor(PhilipsEntity, BinarySensorEntity):
 
         super().__init__(hass, config, config_entry_data)
 
-        self._model = config_entry_data.device_information.model
-
-        self._description = BINARY_SENSOR_TYPES[kind]
-        self._attr_device_class = self._description.get(ATTR_DEVICE_CLASS)
-        self._attr_entity_category = self._description.get(CONF_ENTITY_CATEGORY)
-        self._attr_translation_key = self._description.get(FanAttributes.LABEL)
+        description = BINARY_SENSOR_TYPES[kind]
+        self._convert: Callable[..., bool] = description[FanAttributes.VALUE]
+        self._attr_device_class = description.get(ATTR_DEVICE_CLASS)
+        self._attr_entity_category = description.get(CONF_ENTITY_CATEGORY)
+        self._attr_translation_key = description[FanAttributes.LABEL]
 
         model = config_entry_data.device_information.model
         device_id = config_entry_data.device_information.device_id
         self._attr_unique_id = f"{model}-{device_id}-{kind.lower()}"
-
-        self._attrs: dict[str, Any] = {}
         self.kind = kind
 
     @property
@@ -83,11 +70,8 @@ class PhilipsBinarySensor(PhilipsEntity, BinarySensorEntity):
         value = self._device_status.get(self.kind)
         if value is None:
             return None
-        convert = self._description.get(FanAttributes.VALUE)
-        if convert:
-            try:
-                value = convert(value)
-            except (TypeError, ValueError, KeyError, ArithmeticError):
-                _LOGGER.debug("Unusable value for %s: %r", self.kind, value)
-                return None
-        return cast(bool, value)
+        try:
+            return self._convert(value)
+        except (TypeError, ValueError, KeyError, ArithmeticError):
+            _LOGGER.debug("Unusable value for %s: %r", self.kind, value)
+            return None

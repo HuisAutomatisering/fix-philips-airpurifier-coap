@@ -22,6 +22,9 @@ from .entity import PhilipsEntity
 
 _LOGGER = logging.getLogger(__name__)
 
+# seconds between the commands that the AC1214 only accepts one after the other
+AC1214_PAUSE = 1
+
 
 class PhilipsGenericControlBase(PhilipsEntity):
     """Class as basis for control entities of a Philips device."""
@@ -167,10 +170,10 @@ class PhilipsGenericFanBase(PhilipsGenericControlBase, FanEntity):
             self._attr_supported_features |= FanEntityFeature.SET_SPEED
 
     @property
-    def is_on(self) -> bool:
+    def is_on(self) -> bool | None:
         """Return if the fan is on."""
         status = self._device_status.get(self.KEY_PHILIPS_POWER)
-        return status == self.STATE_POWER_ON
+        return None if status is None else status == self.STATE_POWER_ON
 
     async def async_turn_on(
         self,
@@ -188,17 +191,11 @@ class PhilipsGenericFanBase(PhilipsGenericControlBase, FanEntity):
             await self.async_set_percentage(percentage)
             return
 
-        await self.coordinator.async_set_control_value(self.KEY_PHILIPS_POWER, self.STATE_POWER_ON)
-
-        self._device_status[self.KEY_PHILIPS_POWER] = self.STATE_POWER_ON
-        self._handle_coordinator_update()
+        await self._async_send({self.KEY_PHILIPS_POWER: self.STATE_POWER_ON})
 
     async def async_turn_off(self, **kwargs) -> None:
         """Turn the fan off."""
-        await self.coordinator.async_set_control_value(self.KEY_PHILIPS_POWER, self.STATE_POWER_OFF)
-
-        self._device_status[self.KEY_PHILIPS_POWER] = self.STATE_POWER_OFF
-        self._handle_coordinator_update()
+        await self._async_send({self.KEY_PHILIPS_POWER: self.STATE_POWER_OFF})
 
     @property
     def preset_modes(self) -> list[str] | None:
@@ -226,13 +223,9 @@ class PhilipsGenericFanBase(PhilipsGenericControlBase, FanEntity):
 
     async def async_set_preset_mode(self, preset_mode: str) -> None:
         """Set the preset mode of the fan."""
-        # the fan uses the preset modes as collected from the classes
-
-        status_pattern = self._available_preset_modes.get(preset_mode)
-        if status_pattern:
-            await self.coordinator.async_set_control_values(status_pattern)
-            self._device_status.update(status_pattern)
-            self._handle_coordinator_update()
+        # the fan uses the preset modes as collected from the classes;
+        # Home Assistant only passes on a mode from that list
+        await self._async_send(self._available_preset_modes[preset_mode])
 
     @property
     def speed_count(self) -> int:
@@ -257,23 +250,9 @@ class PhilipsGenericFanBase(PhilipsGenericControlBase, FanEntity):
         return status != off
 
     async def async_oscillate(self, oscillating: bool) -> None:
-        """Osciallate the fan."""
-
-        if self.KEY_OSCILLATION is None:
-            return
-
-        key = next(iter(self.KEY_OSCILLATION))
-        values = self.KEY_OSCILLATION.get(key)
-        on = values.get(SWITCH_ON)
-        off = values.get(SWITCH_OFF)
-
-        if oscillating:
-            await self.coordinator.async_set_control_value(key, on)
-        else:
-            await self.coordinator.async_set_control_value(key, off)
-
-        self._device_status[key] = on if oscillating else off
-        self._handle_coordinator_update()
+        """Oscillate the fan (only offered by fans with KEY_OSCILLATION)."""
+        key, values = next(iter(self.KEY_OSCILLATION.items()))
+        await self._async_send({key: values[SWITCH_ON if oscillating else SWITCH_OFF]})
 
     @property
     def percentage(self) -> int | None:
@@ -298,11 +277,7 @@ class PhilipsGenericFanBase(PhilipsGenericControlBase, FanEntity):
             await self.async_turn_off()
         else:
             speed = percentage_to_ordered_list_item(self._speeds, percentage)
-            status_pattern = self._available_speeds.get(speed)
-            if status_pattern:
-                await self.coordinator.async_set_control_values(status_pattern)
-                self._device_status.update(status_pattern)
-                self._handle_coordinator_update()
+            await self._async_send(self._available_speeds[speed])
 
     @property
     def icon(self) -> str:
@@ -627,79 +602,34 @@ class PhilipsAC1214(PhilipsGenericFan):
     AVAILABLE_SWITCHES: ClassVar = [PhilipsApi.CHILD_LOCK]
     AVAILABLE_SELECTS: ClassVar = [PhilipsApi.PREFERRED_INDEX]
 
-    async def async_set_a(self) -> None:
-        """Set the preset mode to Allergen."""
-        _LOGGER.debug("AC1214 switches to mode 'A' first")
-        a_status_pattern = self._available_preset_modes.get(PresetMode.ALLERGEN)
-        if a_status_pattern is not None:
-            await self.coordinator.async_set_control_values(a_status_pattern)
-        await asyncio.sleep(1)
+    async def _async_power_on_first(self) -> None:
+        """Switch the device on by itself: it refuses a mode in the same command."""
+        if not self.is_on:
+            await self._async_send({PhilipsApi.POWER: PhilipsApi.POWER_MAP[SWITCH_ON]})
+            await asyncio.sleep(AC1214_PAUSE)
+
+    async def _async_set_pattern(self, status_pattern: dict[str, Any]) -> None:
+        """Set a mode or speed, by way of mode 'A' when the device needs that."""
+        # the AC1214 doesn't like switching to mode 'M' without cycling through mode 'A'
+        current_mode = self._device_status.get(PhilipsApi.MODE)
+        if status_pattern[PhilipsApi.MODE] != "A" and current_mode != "M":
+            await self._async_send(self._available_preset_modes[PresetMode.ALLERGEN])
+            await asyncio.sleep(AC1214_PAUSE)
+        await self._async_send(status_pattern)
 
     async def async_set_preset_mode(self, preset_mode: str) -> None:
         """Set the preset mode of the fan."""
-        _LOGGER.debug("AC1214 async_set_preset_mode is called with: %s", preset_mode)
-
-        # the AC1214 doesn't like it if we set a preset mode to switch on the device,
-        # so it needs to be done in sequence
-        if not self.is_on:
-            _LOGGER.debug("AC1214 is switched on without setting a mode")
-            await self.coordinator.async_set_control_value(
-                PhilipsApi.POWER, PhilipsApi.POWER_MAP[SWITCH_ON]
-            )
-            await asyncio.sleep(1)
-
-        # the AC1214 also doesn't seem to like switching to mode 'M' without cycling through mode 'A'
-        current_pattern = self._available_preset_modes.get(self.preset_mode)
-        _LOGGER.debug("AC1214 is currently on mode: %s", current_pattern)
-        if preset_mode:
-            _LOGGER.debug("AC1214 preset mode requested: %s", preset_mode)
-            status_pattern = self._available_preset_modes.get(preset_mode)
-            _LOGGER.debug("this corresponds to status pattern: %s", status_pattern)
-            if (
-                status_pattern is not None
-                and status_pattern.get(PhilipsApi.MODE) != "A"
-                and current_pattern is not None
-                and current_pattern.get(PhilipsApi.MODE) != "M"
-            ):
-                await self.async_set_a()
-            _LOGGER.debug("AC1214 sets preset mode to: %s", preset_mode)
-            if status_pattern:
-                await self.coordinator.async_set_control_values(status_pattern)
+        await self._async_power_on_first()
+        await self._async_set_pattern(self._available_preset_modes[preset_mode])
 
     async def async_set_percentage(self, percentage: int) -> None:
-        """Set the preset mode of the fan."""
-        _LOGGER.debug("AC1214 async_set_percentage is called with: %s", percentage)
-
-        # the AC1214 doesn't like it if we set a preset mode to switch on the device,
-        # so it needs to be done in sequence
-        if not self.is_on:
-            _LOGGER.debug("AC1214 is switched on without setting a mode")
-            await self.coordinator.async_set_control_value(
-                PhilipsApi.POWER, PhilipsApi.POWER_MAP[SWITCH_ON]
-            )
-            await asyncio.sleep(1)
-
-        current_pattern = self._available_preset_modes.get(self.preset_mode)
-        _LOGGER.debug("AC1214 is currently on mode: %s", current_pattern)
+        """Set the speed of the fan."""
         if percentage == 0:
-            _LOGGER.debug("AC1214 uses 0%% to switch off")
             await self.async_turn_off()
-        else:
-            # the AC1214 also doesn't seem to like switching to mode 'M' without cycling through mode 'A'
-            _LOGGER.debug("AC1214 speed change requested: %s", percentage)
-            speed = percentage_to_ordered_list_item(self._speeds, percentage)
-            status_pattern = self._available_speeds.get(speed)
-            _LOGGER.debug("this corresponds to status pattern: %s", status_pattern)
-            if (
-                status_pattern is not None
-                and status_pattern.get(PhilipsApi.MODE) != "A"
-                and current_pattern is not None
-                and current_pattern.get(PhilipsApi.MODE) != "M"
-            ):
-                await self.async_set_a()
-            _LOGGER.debug("AC1214 sets speed percentage to: %s", percentage)
-            if status_pattern:
-                await self.coordinator.async_set_control_values(status_pattern)
+            return
+        await self._async_power_on_first()
+        speed = percentage_to_ordered_list_item(self._speeds, percentage)
+        await self._async_set_pattern(self._available_speeds[speed])
 
     async def async_turn_on(
         self,
@@ -708,28 +638,11 @@ class PhilipsAC1214(PhilipsGenericFan):
         **kwargs,
     ):
         """Turn on the device."""
-        _LOGGER.debug(
-            "AC1214 async_turn_on called with percentage=%s and preset_mode=%s",
-            percentage,
-            preset_mode,
-        )
-        # the AC1214 doesn't like it if we set a preset mode to switch on the device,
-        # so it needs to be done in sequence
-        if not self.is_on:
-            _LOGGER.debug("AC1214 is switched on without setting a mode")
-            await self.coordinator.async_set_control_value(
-                PhilipsApi.POWER, PhilipsApi.POWER_MAP[SWITCH_ON]
-            )
-            await asyncio.sleep(1)
-
+        await self._async_power_on_first()
         if preset_mode:
-            _LOGGER.debug("AC1214 preset mode requested: %s", preset_mode)
             await self.async_set_preset_mode(preset_mode)
-            return
-        if percentage:
-            _LOGGER.debug("AC1214 speed change requested: %s", percentage)
+        elif percentage:
             await self.async_set_percentage(percentage)
-            return
 
 
 # this device seems similar to the AMF family
@@ -2217,3 +2130,20 @@ model_to_class = {
     FanModel.HU4210: PhilipsHU4210,
     FanModel.HU5710: PhilipsHU5710,
 }
+
+
+def available_features(model: str, attribute: str) -> list[str]:
+    """Return the values of a list attribute (AVAILABLE_*, ...) of a model and its parents."""
+    return [
+        feature
+        for cls in reversed(model_to_class[model].__mro__)
+        for feature in getattr(cls, attribute, ())
+    ]
+
+
+def available_patterns(model: str, attribute: str) -> dict[str, dict[Any, Any]]:
+    """Return the merged values of a dict attribute (KEY_*, ...) of a model and its parents."""
+    patterns: dict[str, dict[Any, Any]] = {}
+    for cls in reversed(model_to_class[model].__mro__):
+        patterns.update(getattr(cls, attribute, None) or {})
+    return patterns

@@ -1,14 +1,17 @@
-# Self-assessment against the Home Assistant integration quality scale.
-# This is a custom integration: Home Assistant only grades core integrations,
-# so this file documents alignment with the Bronze tier, not an official rating.
+# Status against the Home Assistant integration quality scale.
+# https://developers.home-assistant.io/docs/core/integration-quality-scale/
+#
+# Custom integrations are not graded by Home Assistant; this file records how the
+# integration aligns with the Bronze, Silver and Gold tiers (self-assessment).
+# Platinum is not claimed.
 rules:
   # Bronze
   action-setup:
     status: exempt
-    comment: The integration does not register custom actions.
+    comment: The integration does not register its own actions.
   appropriate-polling:
     status: exempt
-    comment: Local push integration, the device pushes status updates over CoAP observe.
+    comment: Nothing is polled; the device pushes its status over CoAP observe.
   brands:
     status: done
     comment: Generic icon in brand/ (the domain is not in the home-assistant/brands repository).
@@ -22,10 +25,16 @@ rules:
     comment: aiocoap is open source on GitHub and published to PyPI.
   docs-actions:
     status: exempt
-    comment: The integration does not register custom actions.
+    comment: The integration does not register its own actions.
+  docs-conditions:
+    status: exempt
+    comment: The integration provides no conditions.
   docs-high-level-description: done
   docs-installation-instructions: done
   docs-removal-instructions: done
+  docs-triggers:
+    status: exempt
+    comment: The integration provides no triggers.
   entity-event-setup:
     status: done
     comment: Entities subscribe to the coordinator in async_added_to_hass.
@@ -33,5 +42,93 @@ rules:
   has-entity-name: done
   runtime-data: done
   test-before-configure: done
-  test-before-setup: done
+  test-before-setup:
+    status: done
+    comment: >-
+      A purifier without power is normal, so the setup continues: the entities are
+      unavailable until the device answers, and the device info is completed then. An
+      unsupported model fails the setup, and an old entry without a stored status is
+      retried by Home Assistant.
   unique-config-entry: done
+
+  # Silver
+  action-exceptions:
+    status: done
+    comment: >-
+      A command that the device refuses or does not answer raises an error, and the
+      entity keeps its old state.
+  config-entry-unloading: done
+  docs-configuration-parameters:
+    status: exempt
+    comment: >-
+      The integration has no options. The address, its only setting, is changed with
+      Reconfigure and documented in the README.
+  docs-installation-parameters: done
+  entity-unavailable:
+    status: done
+    comment: >-
+      Entities are unavailable when the device does not answer or another device answers
+      at its address. A device only sends a status when something changes, so silence
+      alone is checked first; without a recent status the entities are unknown.
+  integration-owner: done
+  log-when-unavailable:
+    status: done
+    comment: >-
+      Logged once when the device becomes unavailable and once when it is back, both at
+      info level.
+  parallel-updates:
+    status: done
+    comment: Unlimited on every platform; the coordinator sends one command at a time per device.
+  reauthentication-flow:
+    status: exempt
+    comment: The protocol has no login.
+  test-coverage:
+    status: done
+    comment: 99% (pytest --cov); the Tests workflow fails below 95%.
+
+  # Gold
+  devices: done
+  diagnostics: done
+  discovery:
+    status: done
+    comment: DHCP discovery by MAC address prefix and host name.
+  discovery-update-info:
+    status: done
+    comment: >-
+      A configured device that is found at a new IP address, recognised by its MAC
+      address or device id, is updated.
+  docs-data-update: done
+  docs-examples: done
+  docs-known-limitations: done
+  docs-supported-devices: done
+  docs-supported-functions: done
+  docs-troubleshooting: done
+  docs-use-cases: done
+  dynamic-devices:
+    status: exempt
+    comment: Each config entry is exactly one device; no devices are added later.
+  entity-category: done
+  entity-device-class:
+    status: done
+    comment: >-
+      Used where Home Assistant has one. The allergen index, the gas and TVOC levels and
+      filter life in percent have no matching device class.
+  entity-disabled-by-default:
+    status: done
+    comment: The Wi-Fi signal strength, which changes all the time and few people need.
+  entity-translations: done
+  exception-translations: done
+  icon-translations:
+    status: done
+    comment: >-
+      icons.json has an icon for every entity. The original Philips icons (pap:) are
+      returned from code on top of that, because icons.json only accepts MDI icons.
+  reconfiguration-flow: done
+  repair-issues:
+    status: done
+    comment: >-
+      For a device that answers but sends no status (operate or unplug it), and for
+      another device that answers at the configured address (Reconfigure).
+  stale-devices:
+    status: exempt
+    comment: Each config entry is exactly one device; it is removed together with the entry.

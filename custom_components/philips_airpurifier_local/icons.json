@@ -2,6 +2,7 @@
   "entity": {
     "fan": {
       "pap": {
+        "default": "mdi:air-purifier",
         "state": {
           "off": "mdi:power"
         },
@@ -36,7 +37,8 @@
               "speed_7": "mdi:fan",
               "speed_8": "mdi:fan",
               "speed_9": "mdi:fan",
-              "speed_10": "mdi:fan"
+              "speed_10": "mdi:fan",
+              "allergy_sleep": "mdi:weather-night"
             }
           }
         }
@@ -44,6 +46,7 @@
     },
     "humidifier": {
       "pap": {
+        "default": "mdi:air-humidifier",
         "state": {
           "off": "mdi:power"
         },
@@ -79,6 +82,7 @@
     },
     "climate": {
       "pap": {
+        "default": "mdi:radiator",
         "state": {
           "off": "mdi:power",
           "auto": "mdi:fan-auto",
@@ -92,7 +96,8 @@
               "high": "mdi:thermometer-high",
               "medium": "mdi:thermometer",
               "low": "mdi:thermometer-low",
-              "ventilation": "mdi:autorenew"
+              "ventilation": "mdi:autorenew",
+              "auto_plus": "mdi:fan-auto"
             }
           },
           "swing_mode": {
@@ -125,7 +130,7 @@
       "pm25": {
         "default": "mdi:blur"
       },
-      "gas": {
+      "gas_level": {
         "default": "mdi:molecule"
       },
       "total_volatile_organic_compounds": {
@@ -136,6 +141,47 @@
       },
       "time_remaining": {
         "default": "mdi:timer"
+      },
+      "temperature": {
+        "default": "mdi:thermometer-low",
+        "range": {
+          "0": "mdi:thermometer-low",
+          "17": "mdi:thermometer",
+          "23": "mdi:thermometer-high"
+        }
+      },
+      "rssi": {
+        "default": "mdi:wifi-strength-off-outline",
+        "range": {
+          "-150": "mdi:wifi-strength-off-outline",
+          "-90": "mdi:wifi-strength-outline",
+          "-80": "mdi:wifi-strength-1",
+          "-70": "mdi:wifi-strength-2",
+          "-67": "mdi:wifi-strength-3",
+          "-30": "mdi:wifi-strength-4"
+        }
+      },
+      "water_level": {
+        "default": "mdi:water-alert",
+        "range": {
+          "0": "mdi:water-alert",
+          "10": "mdi:water"
+        }
+      },
+      "pre_filter": {
+        "default": "mdi:dots-grid"
+      },
+      "hepa_filter": {
+        "default": "mdi:dots-grid"
+      },
+      "active_carbon_filter": {
+        "default": "mdi:dots-grid"
+      },
+      "wick": {
+        "default": "mdi:dots-grid"
+      },
+      "nanoprotect_filter": {
+        "default": "mdi:air-filter"
       }
     },
     "switch": {
@@ -168,7 +214,12 @@
     },
     "light": {
       "display_backlight": {
-        "default": "mdi:brightness-6"
+        "default": "mdi:brightness-6",
+        "state_attributes": {
+          "effect": {
+            "default": "mdi:brightness-auto"
+          }
+        }
       },
       "light_brightness": {
         "default": "mdi:circle-outline"
@@ -205,10 +256,11 @@
         }
       },
       "preferred_index": {
+        "default": "mdi:air-filter",
         "state": {
           "indoor_allergen_index": "mdi:air-filter",
           "pm25": "mdi:blur",
-          "gas": "mdi:molecule"
+          "gas_level": "mdi:molecule"
         }
       },
       "timer": {
@@ -232,10 +284,10 @@
       }
     },
     "number": {
-      "oscillaton": {
+      "oscillation": {
         "default": "mdi:arrow-oscillating"
       },
-      "target_temp": {
+      "target_temperature": {
         "default": "mdi:thermometer"
       }
     }

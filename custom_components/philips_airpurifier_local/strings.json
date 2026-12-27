@@ -5,9 +5,10 @@
     "abort": {
       "already_configured": "Device already configured",
       "model_unsupported": "Model unsupported",
-      "timeout": "The device does not answer. Unplug it for a minute, plug it in again and wait until it is back on your Wi-Fi. Then try once more.",
+      "timeout": "The device does not answer. Some devices only answer when something changes: try again, and switch the device off and on while you wait. If that does not help, unplug it for a minute, plug it in again and wait until it is back on your Wi-Fi.",
       "cannot_connect": "Cannot connect to device",
-      "already_in_progress": "Setting up this device is already in progress"
+      "already_in_progress": "Setting up this device is already in progress",
+      "reconfigure_successful": "The address has been changed"
     },
     "step": {
       "user": {
@@ -21,18 +22,9 @@
       },
       "confirm": {
         "description": "Do you want to setup {model} {name}?"
-      }
-    },
-    "error": {
-      "host": "Invalid hostname or IP address",
-      "connect": "Cannot connect to device",
-      "timeout": "The device does not answer. Unplug it for a minute, plug it in again and wait until it is back on your Wi-Fi. Then try once more."
-    }
-  },
-  "options": {
-    "step": {
-      "init": {
-        "title": "Reconfigure Philips AirPurifier",
+      },
+      "reconfigure": {
+        "title": "Change the address of the Philips device",
         "data": {
           "host": "Device hostname or IP address"
         },
@@ -44,7 +36,7 @@
     "error": {
       "host": "Invalid hostname or IP address",
       "connect": "Cannot connect to device",
-      "timeout": "The device does not answer. Unplug it for a minute, plug it in again and wait until it is back on your Wi-Fi. Then try once more.",
+      "timeout": "The device does not answer. Some devices only answer when something changes: try again, and switch the device off and on while you wait. If that does not help, unplug it for a minute, plug it in again and wait until it is back on your Wi-Fi.",
       "different_device": "The device at this address is not the same as the configured device"
     }
   },
@@ -115,7 +107,7 @@
           "action": {
             "state": {
               "off": "Off",
-              "humidifying": "humidifying",
+              "humidifying": "Humidifying",
               "idle": "Idle"
             }
           },
@@ -139,6 +131,7 @@
             "name": "Preset mode",
             "state": {
               "auto": "Auto",
+              "auto_plus": "Auto+",
               "high": "High",
               "medium": "Medium",
               "low": "Low",
@@ -181,7 +174,7 @@
       "pm25": {
         "name": "PM2.5"
       },
-      "gas": {
+      "gas_level": {
         "name": "Gas"
       },
       "total_volatile_organic_compounds": {
@@ -240,7 +233,14 @@
     },
     "light": {
       "display_backlight": {
-        "name": "Display backlight"
+        "name": "Display backlight",
+        "state_attributes": {
+          "effect": {
+            "state": {
+              "auto": "Automatic"
+            }
+          }
+        }
       },
       "light_brightness": {
         "name": "Light brightness"
@@ -281,24 +281,66 @@
         "state": {
           "indoor_allergen_index": "Indoor allergen index",
           "pm25": "PM2.5",
-          "gas": "Gas"
+          "gas_level": "Gas"
         }
       },
       "timer": {
         "name": "Timer",
         "state": {
           "off": "Off",
-          "on": "On"
+          "30min": "30 minutes",
+          "1h": "1 hour",
+          "2h": "2 hours",
+          "3h": "3 hours",
+          "4h": "4 hours",
+          "5h": "5 hours",
+          "6h": "6 hours",
+          "7h": "7 hours",
+          "8h": "8 hours",
+          "9h": "9 hours",
+          "10h": "10 hours",
+          "11h": "11 hours",
+          "12h": "12 hours"
         }
       }
     },
     "number": {
-      "oscillaton": {
+      "oscillation": {
         "name": "Oscillation"
       },
-      "target_temp": {
+      "target_temperature": {
         "name": "Target temperature"
       }
+    }
+  },
+  "exceptions": {
+    "cannot_connect": {
+      "message": "Cannot connect to the Philips device at {host}."
+    },
+    "model_unsupported": {
+      "message": "Model {model} is not supported by this version of the integration."
+    },
+    "command_timeout": {
+      "message": "{name} did not answer within {seconds} seconds."
+    },
+    "command_failed": {
+      "message": "Sending the command to {name} failed: {error}"
+    },
+    "command_refused": {
+      "message": "{name} did not accept the command."
+    },
+    "invalid_mode": {
+      "message": "{mode} is not a mode of this humidifier. Choose one of these modes: {modes}."
+    }
+  },
+  "issues": {
+    "no_status": {
+      "title": "{name} sends no status",
+      "description": "{name} answers at {host}, but it has not sent its status for a long time. Until it does, its values are unknown in Home Assistant.\n\nMany Philips devices only send their status when something changes. So operate the device first, for example by switching it off and on, in Home Assistant or on the device itself.\n\nDoes nothing change in Home Assistant? Then the device is stuck: unplug it for a minute, plug it in again and wait until it is back on your Wi-Fi. This message disappears by itself when the status arrives."
+    },
+    "wrong_device": {
+      "title": "Another device uses the address of {name}",
+      "description": "The Philips device that answers at {host} is not {name}. Your router has probably given this address to another device. To avoid controlling the wrong device, {name} is unavailable for now.\n\nLook up the current address of {name} in your router. Then go to **Settings** > **Devices & services** > **Philips AirPurifier Local**, open the menu (three dots) of {name} and select **Reconfigure**.\n\nTip: a fixed IP address (DHCP reservation in your router) prevents this."
     }
   }
 }

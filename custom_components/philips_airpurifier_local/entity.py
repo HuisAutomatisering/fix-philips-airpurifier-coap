@@ -57,9 +57,9 @@ class PhilipsEntity(Entity):
         return False
 
     @property
-    def available(self):
+    def available(self) -> bool:
         """Return if the device is available."""
-        return self.coordinator.status is not None
+        return self.coordinator.available
 
     @property
     def icon(self) -> str | None:
@@ -93,6 +93,16 @@ class PhilipsEntity(Entity):
         remove_callback = self.coordinator.async_add_listener(self._handle_coordinator_update)
 
         self.async_on_remove(remove_callback)
+
+    async def _async_send(self, values: dict[str, Any]) -> None:
+        """Send values to the device and show the result right away.
+
+        The coordinator raises an error when the device does not confirm the
+        command; the entity then keeps its old state.
+        """
+        await self.coordinator.async_set_control_values(values)
+        self._device_status.update(values)
+        self._handle_coordinator_update()
 
     @callback
     def _handle_coordinator_update(self) -> None:

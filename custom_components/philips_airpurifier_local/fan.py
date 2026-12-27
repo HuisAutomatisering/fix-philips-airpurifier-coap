@@ -3,36 +3,26 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-import logging
 
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import Entity
 
-from .config_entry_data import ConfigEntryData
+from .config_entry_data import PhilipsConfigEntry
 from .philips import model_to_class
 
-_LOGGER = logging.getLogger(__name__)
+# the coordinator sends one command at a time to each device
+PARALLEL_UPDATES = 0
 
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
-    async_add_entities: Callable[[list[Entity], bool], None],
-):
+    entry: PhilipsConfigEntry,
+    async_add_entities: Callable[[list[Entity]], None],
+) -> None:
     """Set up the fan platform."""
-
-    config_entry_data: ConfigEntryData = entry.runtime_data
-
-    model = config_entry_data.device_information.model
-
-    model_class = model_to_class.get(model)
-    if model_class:
-        fan_entity = model_class(hass, entry, config_entry_data)
-    else:
-        _LOGGER.error("Unsupported model: %s", model)
-        return
+    data = entry.runtime_data
+    fan = model_to_class[data.device_information.model](hass, entry, data)
 
     # some humidifiers don't need a fan entity
-    if fan_entity.CREATE_FAN:
-        async_add_entities([fan_entity])
+    if fan.CREATE_FAN:
+        async_add_entities([fan])
