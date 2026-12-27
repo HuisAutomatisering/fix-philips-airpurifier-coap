@@ -304,3 +304,42 @@ async def test_unknown_status(hass: HomeAssistant, mock_connect: AsyncMock, mode
             await _call(hass, state.entity_id, "turn_on")
             assert client.commands
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize("model", ["AC0950", "AC0951", "AC3420", "AC3421"])
+async def test_preset_while_the_device_sets_the_speed(
+    hass: HomeAssistant, mock_connect: AsyncMock, model: str
+) -> None:
+    """In auto the device changes the fan speed itself; the preset stays auto (issue #1)."""
+    entry, client = await _setup(hass, mock_connect, model)
+    fan = next(state.entity_id for state in hass.states.async_all("fan"))
+    presets = model_to_class[model].AVAILABLE_PRESET_MODES
+    for preset, pattern in presets.items():
+        await _call(hass, fan, "set_preset_mode", preset_mode=preset)
+        # what is sent is unchanged, including the speed
+        assert client.commands[-1] == pattern
+        for speed in (1, 2, 3, 18, 19):
+            client.push(**{PhilipsApi.NEW2_MODE_C: speed})
+            await hass.async_block_till_done()
+            state = hass.states.get(fan)
+            assert state is not None
+            assert state.attributes["preset_mode"] == preset
+    # off is still off, and an unknown mode is no preset
+    client.push(**{PhilipsApi.NEW2_MODE_B: 99})
+    await hass.async_block_till_done()
+    assert hass.states.get(fan).attributes["preset_mode"] is None
+    assert (await _call(hass, fan, "turn_off")).state == STATE_OFF
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+def test_ignored_keys_keep_the_presets_apart() -> None:
+    """Without the ignored keys, no two presets of a model look the same."""
+    for model, cls in model_to_class.items():
+        ignored = getattr(cls, "PRESET_IGNORED_KEYS", ())
+        if not ignored:
+            continue
+        patterns = [
+            tuple(sorted((k, v) for k, v in pattern.items() if k not in ignored))
+            for pattern in cls.AVAILABLE_PRESET_MODES.values()
+        ]
+        assert len(set(patterns)) == len(patterns), model
