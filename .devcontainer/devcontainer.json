@@ -1,6 +1,6 @@
 {
   "name": "Philips AirPurifier CoAP Dev",
-  "image": "mcr.microsoft.com/devcontainers/python:3.13",
+  "image": "mcr.microsoft.com/devcontainers/python:3.14",
   "postCreateCommand": "python -m venv .venv && .venv/bin/python -m pip install --upgrade pip && .venv/bin/python -m pip install -r requirements_test.txt",
   "postStartCommand": "test -x .venv/bin/python || python -m venv .venv; .venv/bin/python -m pip install -r requirements_test.txt",
   "mounts": [
