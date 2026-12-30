@@ -363,7 +363,8 @@ therefore show up in Home Assistant right away.
   within a minute, its entities are **unknown**. You can already use them: as soon as you change
   something, the device sends its status.
 - After a day without a status, the values are unknown too, and you get a message under
-  **Settings** → **Repairs**.
+  **Settings** → **Repairs**. When the device has sent no status at all since Home Assistant
+  started, that message comes after an hour.
 - Commands are sent one at a time, with a short pause in between.
 
 The log stays quiet: the integration writes one line when the device goes away and one when it is

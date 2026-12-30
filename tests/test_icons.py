@@ -48,6 +48,21 @@ def test_used_icons_exist() -> None:
     assert used <= FILES
 
 
+def test_turbo_has_its_own_icon() -> None:
+    """Turbo does not look like speed 3, on the preset buttons and on the fan itself."""
+    icons = json.loads((INTEGRATION / "icons.json").read_text(encoding="utf-8"))
+    for platform in icons["entity"].values():
+        for entity in platform.values():
+            presets = entity.get("state_attributes", {}).get("preset_mode", {}).get("state", {})
+            if "turbo" in presets:
+                assert presets["turbo"] == "mdi:fan-plus"
+                assert presets["turbo"] != presets["speed_3"]
+
+    icon_map = PresetMode.ICON_MAP
+    assert icon_map[PresetMode.TURBO] == ICON.TURBO
+    assert icon_map[PresetMode.TURBO] != icon_map[PresetMode.SPEED_3]
+
+
 @pytest.mark.parametrize(
     ("level", "icon"), [(0, "pap:water_refill"), (60, "mdi:water"), (None, "pap:water_refill")]
 )
