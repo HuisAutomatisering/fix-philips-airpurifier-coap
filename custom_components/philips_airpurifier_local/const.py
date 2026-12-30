@@ -71,6 +71,7 @@ class ICON(StrEnum):
     SPEED_1 = "pap:speed_1"
     SPEED_2 = "pap:speed_2"
     SPEED_3 = "pap:speed_3"
+    TURBO = "pap:turbo"
     ALLERGEN_MODE = "pap:allergen_mode"
     PURIFICATION_ONLY_MODE = "pap:purification_only_mode"
     TWO_IN_ONE_MODE = "pap:two_in_one_mode"
@@ -242,7 +243,7 @@ class PresetMode:
         SLEEP: "pap:sleep_mode",
         SLEEP_ALLERGY: "pap:sleep_mode",
         ALLERGY_SLEEP: "pap:sleep_mode",
-        TURBO: "pap:speed_3",
+        TURBO: "pap:turbo",
         MEDIUM: "pap:speed_2",
         GAS: "pap:gas",
         POLLUTION: "pap:pollution_mode",
